@@ -1,0 +1,36 @@
+[package]
+name = "qipi-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Keeps the prompts copied through it, so one lost from the macOS clipboard can be put back."
+license = "MIT"
+readme = "README.md"
+# Nothing is published to crates.io without the owner's explicit yes (qp-001 §1.1).
+publish = false
+
+# The package is `qipi-cli` because `qipi` on crates.io is an unrelated project; the command
+# is `qipi`. There is no `[lib]`: the binary is the product (qp-001 §2.1).
+[[bin]]
+name = "qipi"
+path = "src/main.rs"
+
+[dependencies]
+# `localtime_r`, for the list's local times. `time`'s own local-offset lookup refuses to
+# answer once a process has more than one thread, and AppKit may start threads of its own.
+libc = "0.2"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData", "NSArray"] }
+ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+# Already in the graph through ratatui: the column a tab expands to in the preview.
+unicode-width = "0.2"
+
+[dev-dependencies]
+# The integration tests' own pasteboard reader, and `releaseGlobally` through `msg_send!`.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSData"] }
+tempfile = "3"

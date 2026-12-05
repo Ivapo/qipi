@@ -1,0 +1,2 @@
+# The fixtures are byte-exact test inputs: git must never convert their line endings.
+tests/fixtures/** -text
