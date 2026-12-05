@@ -280,6 +280,12 @@ related. Published reports found on 2026-12-05 say the alert was not enforced by
 as of mid-2026; nothing has been verified on the build machine. A named test pasteboard
 defaults to always allow, so only the manual gate step can show it (OQ-1).
 
+> **CORRECTED 2026-12-05 —** "nothing has been verified on the build machine", and the
+> heading's "not yet measured", no longer hold. At Phase 1's gate M1 on macOS 26.6.2
+> (25G83), a release build reading and writing the general pasteboard raised no privacy
+> alert at any step (OQ-1, §5 PR4). What remains unmeasured is OQ-1's second half: what
+> the check and the mark do if the alert comes to be enforced.
+
 ## 3. Open questions
 
 - **OQ-1** — Does the pasteboard privacy alert (§2.10) appear for qipi on the general
