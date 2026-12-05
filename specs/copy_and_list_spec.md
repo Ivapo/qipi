@@ -10,7 +10,7 @@ last_updated: 2026-12-05
 phases:
   - name: "Phase 1 — qipi copy and the list"
     reviewed: 2026-12-05
-    shipped: null
+    shipped: 2026-12-05
     cut: null
     by: null
 
@@ -285,6 +285,11 @@ defaults to always allow, so only the manual gate step can show it (OQ-1).
 - **OQ-1** — Does the pasteboard privacy alert (§2.10) appear for qipi on the general
   pasteboard, and if it comes to be enforced, what do the check and the mark do?
   *(needs-input: observed at Phase 1 gate M1; not a blocker unless an alert appears)*
+  **First half observed 2026-12-05, at M1: no alert.** On macOS 26.6.2 (25G83), with a
+  release build on the general pasteboard, no pasteboard privacy alert appeared at any
+  step: `qipi copy` and its check, the list's mark, or Enter and its check (§5, PR4).
+  **The second half stays open:** what the check and the mark do if the alert comes to be
+  enforced.
 - **OQ-2** — ~~Does a named pasteboard work from a plain command-line test process, and does
   its content outlive the writing process? §2.9 and gate A1 depend on it.
   *(answerable by experiment: settle in review, before the build)*~~
@@ -412,3 +417,70 @@ debug kind, so §2.9's guards hold in that run.
 that together cover every file in `src/`, each with its cap; update the README (it says no
 code exists); record each prediction's outcome in a dated `Phase 1 outcomes` note appended
 at the end of this spec; state the commit plan in the phase's plan.
+
+## 5. Phase 1 outcomes (2026-12-05)
+
+Appended at close-out. The sections above stay as reviewed. Built on branch `qp-001-p1`.
+
+**Predictions**
+
+- **PR1 — held.** All eight A1 fixtures read back identical through the test's own reader,
+  with `LANG`, `LC_ALL` and `LC_CTYPE` unset. They range from 13 to 88 bytes and cover
+  combining marks and emoji, a byte-order mark, CRLF, no final newline, several final
+  newlines, an embedded NUL, an RTF header and an EPS header.
+- **PR2 — held.** Each A1 test reads its named pasteboard in the `cargo test` process,
+  after the qipi binary has exited. No app bundle is involved. A8 passes on a named
+  pasteboard too, from a unit test running on a test worker thread.
+- **PR3 — held.** At M1, `LANG=en_US.UTF-8 pbpaste | cmp - tests/fixtures/combining.txt`
+  exited 0.
+- **PR4 — held.** No pasteboard privacy alert appeared at any step of M1, on macOS 26.6.2
+  (25G83). The second half of OQ-1 stays open.
+- **PR5 — held.** Predicted: under 200 ms. Measured: 35.4 ms on the first run. The
+  ignored test, run once in the release profile, timed five runs: 35.4, 19.4, 16.3, 14.6
+  and 14.0 ms.
+
+**Gates**
+
+- **A1 to A8 pass** in `cargo test`: 29 unit tests and 15 binary-level tests, plus PR5's
+  ignored test.
+- **The other checks pass:**
+  - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
+    `cargo build --release`;
+  - `generalPasteboard` occurs exactly once in `src/`, and none of the three names
+    occurs in `tests/`;
+  - `publish = false` is set.
+- **M1 passed**, run by the owner on 2026-12-05:
+  - `qipi copy` exited 0;
+  - after a ⌘C, the record's row had no mark;
+  - Enter put the text back, and the row got the mark;
+  - `pbpaste | cmp` exited 0;
+  - the text looked right when pasted into an application.
+- **M2 passed**, run by the owner: `records/` is `drwx------` and the one record is
+  `-rw-------`.
+
+**The build is one commit** (decision, recorded: owner, 2026-12-05). The plan named two,
+copy first and then the list. But `main.rs` wires both commands and neither half compiles
+alone, so an intermediate commit would have needed a `main.rs` written only to be
+replaced.
+
+**Dependencies beyond §4's list**, each argued in `Cargo.toml`:
+
+- `libc`, for `localtime_r`. The `time` crate refuses to look up the local offset once a
+  process has more than one thread, and AppKit may start threads of its own.
+- `unicode-width`, already in the graph through Ratatui: the column a tab expands to in
+  the preview.
+- `serde` with `derive`, and `time` with `formatting`, `parsing` and `macros`: the record
+  format, and its RFC 3339 time with a six-digit fraction.
+- For tests only: `tempfile`; and `objc2-foundation`, beside §4's two, for `NSData` and
+  `NSString` in the tests' own reader.
+
+**Behaviour the spec does not spell out**, as built:
+
+- The pasteboard is opened on first use, so a refused file never touches it. The check
+  that refuses the general pasteboard's name runs before that, when the target is
+  resolved.
+- The preview wraps long lines to the terminal's width itself, so its scrolling knows
+  where the text ends.
+- Esc does nothing. It is not among §2.8's keys.
+- `--help` and `--version` exit 0 after the arguments are parsed and before `resolve`
+  runs, so a debug build answers them without the test variables.
