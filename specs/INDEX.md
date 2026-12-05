@@ -2,5 +2,5 @@
 
 # Specs
 
-- **[copy-and-list](copy_and_list_spec.md)** — `qp-001` · draft · pending
+- **[copy-and-list](copy_and_list_spec.md)** — `qp-001` · accepted · pending
   `qipi copy <file>` puts a prompt on the clipboard, checks and records it; `qipi` lists the records and puts one back.

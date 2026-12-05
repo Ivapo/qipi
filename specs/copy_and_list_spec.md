@@ -4,12 +4,12 @@ title: copy-and-list
 note: >
   `qipi copy <file>` puts a prompt on the clipboard, checks and records it; `qipi` lists
   the records and puts one back.
-status: draft
+status: accepted
 last_updated: 2026-12-05
 
 phases:
   - name: "Phase 1 — qipi copy and the list"
-    reviewed: null
+    reviewed: 2026-12-05
     shipped: null
     cut: null
     by: null
@@ -108,7 +108,7 @@ file, so there is no way to copy through qipi without a record.
 1. Resolve the clipboard and records directory (§2.9).
 2. Read and check the file (§2.3). Collect time, working directory and session id.
 3. Write the pasteboard, read it back, compare.
-4. Write the record, **whether or not step 3 succeeded**, with `arrived` saying which.
+4. Write the record, **whether or not step 3 succeeded**.
 
 **A failed check still records** (decision, recorded: owner, 2026-12-05). The likeliest
 cause is another copy landing in between, which is the case qipi exists for; the text must
@@ -124,8 +124,8 @@ the list is for.
 
 ### 2.5 Records: where, who can read them, how long
 
-**Where:** `~/Library/Application Support/qipi/records/`. It is the platform's place for
-application data and is outside every repository.
+**Where:** `~/Library/Application Support/qipi/records/`, `~` being `$HOME` (§2.9). It is
+the platform's place for application data and is outside every repository.
 
 **Who:** the `records/` directory is mode 0700 and each record 0600, set explicitly rather
 than left to the umask; `qipi copy` re-applies 0700 to the directory. This bars other user
@@ -145,11 +145,13 @@ file is rejected for needing one.
 | `copied_at` | RFC 3339, UTC, with fraction |
 | `cwd` | absolute working directory (§2.6) |
 | `session_id` | string or null (§2.7) |
-| `file` | absolute path of the source file, symlinks not resolved |
+| `file` | the argument if absolute, else `cwd` joined with the argument as given; symlinks not resolved |
 | `text` | the file's content; its UTF-8 encoding equals the file's bytes |
-| `arrived` | whether the read-back matched |
 
-The text is stored because drafts get edited afterwards. A record that cannot be parsed is
+The text is stored because drafts get edited afterwards. Whether the check passed is not
+stored (decision, recorded: review, 2026-12-05): the command reports it when it happens
+(§2.4), and in the list the mark answers the question that matters later, whether the text
+is on the clipboard now. Recovery is the same either way. A record that cannot be parsed is
 skipped, and the list says how many were skipped. Temporary files are ignored.
 
 ### 2.6 Where a prompt came from
@@ -185,22 +187,33 @@ the newest. With no records it says so.
 
 | Key | Effect |
 |---|---|
-| ↑ ↓ / k j | move the selection; in the preview, scroll |
+| ↑ ↓ | move the selection; in the preview, scroll |
 | Enter | put the selected record's text back (§2.2 write and check) |
 | p | open or close the preview of the selected record |
 | q, Ctrl-C | quit |
 
-- **Enter writes no new record** and the list stays open. It is the same prompt from the
-  same place; a second row would say otherwise. The status line reports the check's result.
-- **The mark** goes on the newest record whose text equals, byte for byte, the clipboard's
-  `public.utf8-plain-text` data, and on at most one row. It is a statement about content,
-  not about who copied it. It is computed when the list opens and after each key press;
-  there is no timer, so it can go stale while the list sits idle (OQ-3).
-- **Preview:** directory, file path, time, session id, whether the copy arrived, and the
-  text.
-- **Display never sends control characters to the terminal.** In the preview and in names,
-  they are shown as visible placeholders (tabs expanded, newlines honoured in the preview
-  only). The stored and re-copied bytes are unchanged.
+- **These keys and no others** (decision, recorded: review, 2026-12-05). There is no second
+  set of movement keys. Ctrl-C stays because the list puts the terminal in raw mode, where
+  Ctrl-C arrives as a key and not as an interrupt; left unhandled, the usual way out would
+  do nothing.
+- **Enter writes no new record** and the list stays open (decision, recorded: review,
+  2026-12-05). A record says which directory copied what. The text is already in one, and
+  the list has no directory of its own to record, so a second row would repeat the text
+  under the wrong place. The status line reports the check's result.
+- **The mark** goes on every record whose text equals, byte for byte, the clipboard's
+  `public.utf8-plain-text` data (decision, recorded: review, 2026-12-05). It is a statement
+  about content, not about who copied it: when two records hold the same text, both are on
+  the clipboard, and marking only one would be an arbitrary pick that also leaves Enter on
+  the older one looking as if it did nothing. It is computed when the list opens and after
+  each key press; there is no timer, so it can go stale while the list sits idle (OQ-3).
+- **Preview:** directory, file path, time, session id, and the text.
+- **Display never sends control characters to the terminal.** Every character for which
+  Rust's `char::is_control` holds is shown as a placeholder: a C0 control or DEL as its
+  Unicode control picture (U+2400 plus its code, DEL as U+2421, so ESC shows as `␛`), any
+  other as U+FFFD. Two exceptions, in the preview only: a newline breaks the line, and a tab
+  becomes spaces to the next multiple of 8 columns. So a CRLF text shows `␍` at each line
+  end in the preview. In the list's names a tab and a newline are placeholders too. The
+  stored and re-copied bytes are unchanged.
 - If stdin or stdout is not a terminal, `qipi` exits 1 with a message instead of drawing.
 - The terminal is restored on quit and on panic.
 
@@ -211,42 +224,78 @@ Two test seams, as environment variables:
 - `QIPI_PASTEBOARD=<name>`: use the pasteboard of that name instead of the general one.
 - `QIPI_HOME=<dir>`: keep records under `<dir>/records/`.
 
-**They fail closed in both directions.** A build with debug assertions **requires both**,
-and refuses a value that names the general pasteboard or the default directory. A release
-build **refuses either**. A refusal exits 1, naming the variable, before any file,
-pasteboard or record is touched. So a test that forgets one fails instead of reaching the
-real thing, and a stray variable cannot silently divert an installed qipi.
+**They fail closed in both directions.** A *debug-kind* build, meaning code compiled with
+debug assertions or for a test (`cfg(any(test, debug_assertions))`), **requires both**. A
+*release-kind* build **refuses either**. A refusal exits 1, naming the variable, before any
+file, pasteboard or record is touched. So a test that forgets one fails instead of reaching
+the real thing, and a stray variable cannot silently divert an installed qipi. Test code
+counts as debug kind so that a test run with `--release` keeps every guard below.
 
-- One pure function, `resolve` in `src/targets.rs`, takes the environment and the build
-  kind and returns the targets or the refusal.
+- One pure function, `resolve` in `src/targets.rs`, takes the environment as a map and the
+  build kind and returns the targets or the refusal:
+  - a variable is *set* when it is present, even if empty;
+  - debug kind: both must be set and non-empty. `QIPI_PASTEBOARD` must begin with
+    `qipi-test-`, which also excludes the general pasteboard. `QIPI_HOME` must be absolute,
+    have no `..` component, and must not be or lie under the default directory, compared
+    by path components and ignoring case, since APFS volumes usually ignore it;
+  - release kind: either variable set, even empty, is a refusal;
+  - the default directory is `$HOME/Library/Application Support/qipi`, with `HOME` taken
+    from the map; where it is needed, an unset, empty or relative `HOME` is a refusal.
+- `main` parses the arguments first, so a usage error exits 2 before `resolve` runs; then it
+  calls `resolve` with the process environment; then it reads the file.
 - `generalPasteboard` is called in exactly one function in `src/`, and nowhere in `tests/`.
-  That function panics under debug assertions, so a unit test that skips `resolve` cannot
-  reach it either.
-- Integration tests run the binary against a pasteboard name unique to the test, released
-  afterwards, and read it with their own AppKit code (a dev-dependency), so the check does
-  not trust qipi's reader. They fail to compile without debug assertions.
+  That function panics in a debug-kind build, so a unit test that skips `resolve` cannot
+  reach it either. The function that opens a pasteboard by name refuses the general
+  pasteboard's name (`NSPasteboardNameGeneral`) in every build.
+- The function that writes a record panics in a debug-kind build when its directory is, or
+  lies under, the default directory computed from the process's own `HOME`, compared as
+  `resolve` compares, and also when that `HOME` is unset, empty or relative. The check is a
+  pure predicate over the directory and the `HOME` value, tested in a table, so no test
+  aims the guard at the real directory.
+- Integration tests run the binary against a pasteboard named `qipi-test-` plus a part
+  unique to the test, and read it with their own AppKit code (a dev-dependency), so the
+  check does not trust qipi's reader. Each releases its pasteboard afterwards with
+  `releaseGlobally`, from a `Drop` so that a failed assertion still releases it.
+  `objc2-app-kit` 0.3.2 does not bind that method; call it with `objc2::msg_send!`. The
+  tests carry a `compile_error!` under `cfg(not(debug_assertions))`, so they fail to compile
+  without debug assertions.
 - The copy flow and the list take their clipboard as a parameter. Unit tests pass an
   in-memory one, which can also be told to fail or to return other bytes.
 - Tests set or remove `CLAUDE_CODE_SESSION_ID` themselves, never inheriting it.
 
 The cost: during development `cargo run` needs both variables set.
 
+That a named pasteboard serves a plain command-line process, and keeps its content after
+the writer exits, was measured before the build (OQ-2).
+
 ### 2.10 A risk not yet measured
 
 Apple has announced that macOS will alert the user when an app reads the general
-pasteboard programmatically. The check (§2.2) and the mark (§2.8) both read it. Published
-reports found on 2026-12-05 say it was not enforced by default as of mid-2026; nothing has
-been verified on the build machine. A named test pasteboard would not be expected to show it, so only the manual
-gate step can (OQ-1).
+pasteboard programmatically. The SDK's `NSPasteboard.h` (macOS 26.5 SDK,
+`NSPasteboardAccessBehavior`, macOS 15.4 and later) documents the defaults: the general
+pasteboard asks upon programmatic access, every other pasteboard always allows it, and
+access that is both user originated and paste related is always allowed. The check (§2.2)
+and the mark (§2.8) are programmatic reads of the general pasteboard and are not paste
+related. Published reports found on 2026-12-05 say the alert was not enforced by default
+as of mid-2026; nothing has been verified on the build machine. A named test pasteboard
+defaults to always allow, so only the manual gate step can show it (OQ-1).
 
 ## 3. Open questions
 
 - **OQ-1** — Does the pasteboard privacy alert (§2.10) appear for qipi on the general
   pasteboard, and if it comes to be enforced, what do the check and the mark do?
   *(needs-input: observed at Phase 1 gate M1; not a blocker unless an alert appears)*
-- **OQ-2** — Does a named pasteboard work from a plain command-line test process, and does
+- **OQ-2** — ~~Does a named pasteboard work from a plain command-line test process, and does
   its content outlive the writing process? §2.9 and gate A1 depend on it.
-  *(answerable by experiment: settle in review, before the build)*
+  *(answerable by experiment: settle in review, before the build)*~~
+  **RESOLVED 2026-12-05, by experiment: yes to both.** Run outside the repository on
+  macOS 26.6.2 with `objc2-app-kit` 0.3.2 and Rust 1.97.1, on uniquely named pasteboards
+  only. A process with no app bundle, with `LANG`, `LC_ALL` and `LC_CTYPE` unset and also
+  under `cargo test` on its worker threads, wrote seven fixtures of A1's kinds and a 2 MB
+  file with `clearContents` and `setData:forType:`. After it exited, a separate Rust process
+  and an independent Swift reader each read back identical bytes with `dataForType:`. The
+  pasteboard then listed `public.utf8-plain-text` and `NSStringPboardType`. After
+  `releaseGlobally` a read returned nothing. Landed in §2.9.
 - **OQ-3** — Should the mark refresh on a timer while the list is open? *(design call,
   after use)*
 - **OQ-4** — Records are never deleted. When does their number or size make a limit or a
@@ -267,7 +316,8 @@ from the list and put back.
 
 - `Cargo.toml`: package `qipi-cli`, binary `qipi`, **`publish = false`**, no `[lib]`.
   Dependencies: `ratatui`, `objc2-app-kit` and its foundation crate, `serde_json`, and what
-  else the plan argues for.
+  else the plan argues for. Dev-dependencies: `objc2` and `objc2-app-kit`, for the tests'
+  own reader and `releaseGlobally`.
 - `src/main.rs`: arguments, wiring, exit codes.
 - `src/targets.rs`: `resolve` (§2.9).
 - `src/clipboard.rs`: the clipboard interface and its `NSPasteboard` form (§2.2).
@@ -283,64 +333,81 @@ from the list and put back.
   `LC_CTYPE` all unset.
 - **PR2** — A named pasteboard works under `cargo test` with no app bundle, and its content
   is readable from another process after qipi exits.
-- **PR3** — On the general pasteboard, `LANG=en_US.UTF-8 pbpaste` returns the copied file's
+- **PR3** — On the general pasteboard, `LANG=en_US.UTF-8 pbpaste` returns M1's file's
   exact bytes: the `NSPasteboard` write is what other programs receive.
 - **PR4** — No pasteboard privacy alert appears on the build machine.
-- **PR5** — With 1,000 records of 4 KB each, a release build shows the list in under
-  200 ms.
+- **PR5** — In a release-profile test, loading 1,000 records whose text is 4,096 bytes each
+  from a temporary directory, computing the mark against an in-memory clipboard and drawing
+  once on the test backend takes under 200 ms. Process start, terminal setup and the real
+  pasteboard read are not part of it.
 
 **Exit gate.** All of A and M pass, and PR5's measurement is recorded.
 
 *A — automated, in `cargo test`, never touching the real clipboard or records:*
 
-- **A1 round trip.** For each fixture (non-ASCII with combining marks and emoji; byte-order
-  mark; CRLF; no final newline; several final newlines; embedded NUL; RTF header), the
-  binary runs `copy` with the three locale variables unset, exits 0, and the test's own
-  read of the named pasteboard equals the fixture's bytes.
+- **A1 round trip.** For each fixture, a file under `tests/fixtures/` (non-ASCII with
+  combining marks and emoji, `combining.txt`; byte-order mark; CRLF; no final newline;
+  several final newlines; embedded NUL; RTF header; EPS header), the binary runs `copy`
+  with the three locale variables unset, exits 0, and the test's own read of the named
+  pasteboard equals the fixture's bytes.
 - **A2 record.** That run leaves exactly one record under the temporary `QIPI_HOME`, with
-  the expected `file`, `cwd`, `session_id` (a set value, and null when unset), `text`
-  bytes and `arrived: true`; directory 0700 and file 0600 even under umask 000.
-- **A3 refusals.** Invalid UTF-8, empty file, missing file, directory, no argument, `-`,
-  and piped input with no argument each exit non-zero; a sentinel placed on the named
-  pasteboard beforehand is still there and there is no record. `qipi` with its output
-  piped exits 1 without drawing.
+  the expected `file`, `cwd` (the test's directory with symlinks resolved, since `/var` is
+  a link to `/private/var`), `session_id` (a set value; null when unset and when empty) and
+  `text` bytes; directory 0700 and file 0600 even under umask 000.
+- **A3 refusals.** No argument, `-`, two files, and piped input with no argument exit 2;
+  invalid UTF-8, empty file, missing file and directory exit 1. In each case a sentinel
+  placed on the named pasteboard beforehand is still there and there is no record. `qipi`
+  with its output piped exits 1 without drawing.
 - **A4 failed check.** With an in-memory clipboard that returns other bytes, and one whose
-  write fails, the copy fails and a record with `arrived: false` exists.
+  write fails, the copy exits 1, says the text did not arrive but is recorded, and a record
+  holding the text exists.
 - **A5 failed record.** With a regular file standing where the `records/` directory
-  should be, the copy fails and says the text is on the clipboard and was not recorded.
-- **A6 fail closed.** A table test of `resolve`: each variable unset, empty, naming the real
-  target, and valid, in both build kinds. And the debug binary, with both variables removed
-  and a temporary `HOME`, running `copy` on a **path that does not exist**: it must report
-  the refusal, not the missing file, and leave `HOME` empty. (With a broken guard this
-  still touches nothing.) A search finds `generalPasteboard` once in `src/` and not at all
-  in `tests/`.
+  should be, the copy exits 1 and says the text is on the clipboard and was not recorded.
+  With that and an in-memory clipboard whose write fails, it says neither.
+- **A6 fail closed.** A table test of `resolve` over §2.9's rules: each variable unset,
+  empty, without the `qipi-test-` prefix, relative, with a `..` component, equal to or
+  under the default directory, and valid, in both build kinds; and `HOME` unset, empty and
+  relative. A table test of the record-write guard's predicate. And the debug binary, with
+  both variables removed and a temporary `HOME`, running `copy` on a **path that does not
+  exist**: it must report the refusal, not the missing file, and leave `HOME` empty. (With
+  a broken guard this still touches nothing.)
 - **A7 the list**, on a test backend with fixture records: newest first with directory and
-  file names; the mark on exactly the newest match, and on none when nothing matches; Enter
-  on an older row puts its bytes on the clipboard, moves the mark and adds no record; `p`
-  shows the full directory; an escape character in a record's text does not reach the
-  drawn buffer; an unparseable record file is skipped and counted; `q` quits.
+  file names; the mark on every row whose text matches, including two rows with the same
+  text, and on none when nothing matches; Enter on an older row puts its bytes on the
+  clipboard, marks that row and adds no record; `p` shows the full directory; a record
+  whose text holds ESC and a tab shows `␛` and the tab's spaces in the drawn preview
+  (Ratatui drops control characters itself, so their absence alone proves nothing); an
+  unparseable record file is skipped and counted; `q` and Ctrl-C each quit.
 - **A8 recovery.** A unit test over a named pasteboard and temporary records: run the copy
   flow for A, then B; build the list from those records; select A, press Enter: the
   pasteboard holds A's bytes.
 
 Also: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
 `cargo build --release` pass, and `publish = false` is in `Cargo.toml`.
+`git grep --untracked` finds `generalPasteboard` exactly once in `src/`, and none of
+`generalPasteboard`, `NSPasteboardNameGeneral` or `Apple CFPasteboard general` in
+`tests/`. It is a command rather than a test, so the search cannot find itself.
 
 *M — by hand, run by the owner with a release build on their own clipboard. No agent session
 runs these:*
 
-- **M1** — `env -u LANG -u LC_ALL -u LC_CTYPE qipi copy <non-ASCII file>`, then copy
-  something else with ⌘C, open `qipi`, select that record, press Enter, quit.
-  `LANG=en_US.UTF-8 pbpaste | cmp - <the file>` exits 0, and pasting into an application
-  shows the text. Note whether macOS showed any pasteboard alert.
+- **M1** — `env -u LANG -u LC_ALL -u LC_CTYPE qipi copy tests/fixtures/combining.txt`,
+  then copy something else with ⌘C, open `qipi`, select that record, press Enter, quit.
+  `LANG=en_US.UTF-8 pbpaste | cmp - tests/fixtures/combining.txt` exits 0, and pasting
+  into an application shows the text. Note whether macOS showed any pasteboard alert. (That
+  fixture has no byte-order mark or NUL, which `pbpaste`'s own locale conversion could
+  disturb.)
 - **M2** — The records directory is where §2.5 says, with those modes.
 
 No automated check drives the real terminal; M1 is what covers that wiring.
 
-*Measurement:* PR5, by an ignored unit test that loads 1,000 temporary records and draws
-once on the test backend, run with `cargo test --release --bins -- --ignored` (a release
-build of qipi itself would refuse the temporary directory).
+*Measurement:* PR5, by an ignored unit test that writes 1,000 such records to a temporary
+directory and times the load, the mark and one draw on the test backend, run with
+`cargo test --release --bins -- --ignored`. It never runs a release binary and never
+touches the real records: a release-kind binary would refuse `QIPI_HOME`, and test code is
+debug kind, so §2.9's guards hold in that run.
 
-**Close-out.** Seed `rules/` from the built code, with sources and caps; update the README
-(it says no code exists); record each prediction's outcome; state the commit plan in the
-phase's plan.
+**Close-out.** Seed `rules/` from the built code, one file per subsystem, with `sources`
+that together cover every file in `src/`, each with its cap; update the README (it says no
+code exists); record each prediction's outcome in a dated `Phase 1 outcomes` note appended
+at the end of this spec; state the commit plan in the phase's plan.
