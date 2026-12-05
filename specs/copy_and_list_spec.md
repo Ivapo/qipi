@@ -187,15 +187,15 @@ the newest. With no records it says so.
 
 | Key | Effect |
 |---|---|
-| ↑ ↓ | move the selection; in the preview, scroll |
+| ↑ ↓, k j | move the selection; in the preview, scroll |
 | Enter | put the selected record's text back (§2.2 write and check) |
 | p | open or close the preview of the selected record |
 | q, Ctrl-C | quit |
 
-- **These keys and no others** (decision, recorded: review, 2026-12-05). There is no second
-  set of movement keys. Ctrl-C stays because the list puts the terminal in raw mode, where
-  Ctrl-C arrives as a key and not as an interrupt; left unhandled, the usual way out would
-  do nothing.
+- **These keys and no others; j and k kept** (decision, recorded: owner, 2026-12-05). k and
+  j move as ↑ and ↓ do, to match the owner's other terminal tools. Ctrl-C stays because the
+  list puts the terminal in raw mode, where Ctrl-C arrives as a key and not as an
+  interrupt; left unhandled, the usual way out would do nothing.
 - **Enter writes no new record** and the list stays open (decision, recorded: review,
   2026-12-05). A record says which directory copied what. The text is already in one, and
   the list has no directory of its own to record, so a second row would repeat the text
@@ -373,7 +373,8 @@ from the list and put back.
   a broken guard this still touches nothing.)
 - **A7 the list**, on a test backend with fixture records: newest first with directory and
   file names; the mark on every row whose text matches, including two rows with the same
-  text, and on none when nothing matches; Enter on an older row puts its bytes on the
+  text, and on none when nothing matches; j and k move the selection, and scroll the
+  preview, as ↓ and ↑ do; Enter on an older row puts its bytes on the
   clipboard, marks that row and adds no record; `p` shows the full directory; a record
   whose text holds ESC and a tab shows `␛` and the tab's spaces in the drawn preview
   (Ratatui drops control characters itself, so their absence alone proves nothing); an
