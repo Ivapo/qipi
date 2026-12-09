@@ -454,7 +454,8 @@ shows.
   200 KB, resent on every ⌘C. A panel is a few rows tall. Fifty rows cover any panel at
   around 12 KB, and `total` tells the panel how many exist. The cost: a record older than
   the newest fifty that is on the clipboard shows in no row. The prompt worth putting back
-  is a recent one.
+  is a recent one. **Accepted by the owner** (decision, recorded: owner, 2026-12-10): such
+  a record shows in no row of the stream, and the full list is `qipi`.
 
 **Quietness.** The stream uses Phase 2's check (§2.11). On a change it reloads or
 re-marks, builds the line, and writes it only if it differs from the last line written. A
@@ -514,9 +515,9 @@ for minutes. §2.11's paragraph on watching applies with that duration (OQ-1, OQ
   access for §2.10's privacy alert? The SDK header (`NSPasteboard.h`, macOS 26 SDK)
   documents the property without saying. Phases 2 and 3 read it twice a second for as
   long as a list or a stream is open, and read the data once after each change.
-  *(needs-input: observed in use by the owner. No gate can observe it: a test pasteboard
-  always allows access, and Phases 2 and 3 gate on test targets only. Not a blocker unless
-  an alert appears; if one does, it joins OQ-1's second half.)*
+  *(needs-input: observed by the owner at Phase 2 gate M3, on the general clipboard. No
+  automated gate can observe it: a test pasteboard always allows access. Not a blocker
+  unless an alert appears; if one does, it joins OQ-1's second half.)*
 - **OQ-7** — What would a panel program have to build to show qipi's records from
   `qipi --follow` (§2.12)? *(needs-input: for the panel's own project to decide. Nothing in
   this repository waits on it, and nothing is written there from here.)* Seen from this
@@ -700,8 +701,8 @@ says otherwise.
   with the mark and one draw, under 150 ms. A clipboard change alone, which is the mark
   over 1,000 records and one draw, under 5 ms.
 
-**Exit gate.** A9 to A11 pass, Phase 1's A1 to A8 still pass, and PR6 to PR8's
-measurements are recorded.
+**Exit gate.** A9 to A11 pass, Phase 1's A1 to A8 still pass, PR6 to PR8's measurements
+are recorded, and M3 passes.
 
 *A — automated, in `cargo test`, never touching the real clipboard or records:*
 
@@ -737,9 +738,21 @@ Also, as for Phase 1: `cargo fmt --check`, `cargo clippy --all-targets -- -D war
 and `cargo build --release` pass, and the `git grep --untracked` check finds
 `generalPasteboard` exactly once in `src/` and none of the three names in `tests/`.
 
-*No manual step.* The owner asked that these phases gate on test targets only, and A11
-drives the real terminal handling, which Phase 1 left to M1. The one call new to the
-general pasteboard, `changeCount`, is therefore exercised by no gate (OQ-6).
+*M — by hand, run by the owner after installing the release build, on their own clipboard
+and records. No agent session runs it:*
+
+- **M3** — Open `qipi` in one terminal. From another terminal, run `qipi copy` on a file
+  of the owner's choosing. With no key pressed in the list, the new record's row appears
+  at the top with the mark, and the mark leaves any row whose text differs. Quit with `q`.
+  Note whether macOS showed any pasteboard privacy alert, while the list was open or at
+  the copy.
+
+**Why one manual step (decision, recorded: owner, 2026-12-10).** A11 drives the real
+terminal handling, which Phase 1 left to M1, but only on test targets, where a named
+pasteboard always allows access. The one call new to the general pasteboard,
+`changeCount`, and the reads that follow each change, are exercised only on the owner's
+clipboard. M3 answers OQ-6 for the general clipboard. It reads the owner's real clipboard
+and records, so it is the owner's step and never a worker's.
 
 *Measurements:* PR7's cost per check and PR8, by ignored unit tests on temporary records,
 with `cargo test --release --bins -- --ignored` as for PR5; PR7's check uses a named
@@ -766,8 +779,9 @@ figure is an upper bound for a release build.
   `cargo install --locked --path .`, so an install builds against the `Cargo.lock` the
   gate ran against.
 - **`CLAUDE.md`:** no change. The workflow and the observable are the same.
-- **This spec.** Each prediction's outcome in a dated `## 6. Phase 2 outcomes` note
-  appended at the end, and Phase 2's `shipped` date.
+- **This spec.** Each prediction's outcome and M3's result in a dated
+  `## 6. Phase 2 outcomes` note appended at the end, OQ-6 answered from M3, and Phase 2's
+  `shipped` date.
 - **Commit plan** in the phase's plan: one push.
 
 ### Phase 3 — qipi --follow
@@ -781,6 +795,10 @@ moment to open `qipi`. A panel program that reads `oko --follow` already exists,
 consumer is concrete. The risk is the one the methodology names, an interface nothing
 reads. The phase is kept small for that reason: it reuses Phase 2's check, keeps no state
 beyond the last line written, and its gate reads the stream as a consumer would.
+
+**It is built right after Phase 2**, not held until a panel reads it (decision, recorded:
+owner, 2026-12-10). The dependency runs the other way: the panel's side waits on the
+stream.
 
 **Scope.** §2.12, and nothing else. Not in it: putting back from a panel, the unpasted
 mark, deleting records (OQ-4), anything in the panel's repository.
@@ -844,7 +862,8 @@ recorded.
   more on stdout after the last snapshot.
 
 Also the same `fmt`, `clippy`, release build and `git grep` checks as Phase 2. *No manual
-step*, for Phase 2's reason.
+step*: the stream reads the general pasteboard through Phase 2's check, which M3 already
+exercises there.
 
 *Measurements:* PR9, by an ignored unit test in the release profile as for PR8. PR10, from
 A13's copy. PR11, by an ignored variant of A13 that waits 60 s and counts both kinds of
