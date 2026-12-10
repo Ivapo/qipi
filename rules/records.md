@@ -6,7 +6,7 @@ covers: >
   the record file format and name, how a record is written (modes, temporary name, the
   debug-kind guard), and how records are loaded, skipped and ordered
 max_lines: 40
-generated: 2026-12-05
+generated: 2026-12-10
 ---
 
 # Records
@@ -45,5 +45,6 @@ Each `qipi copy` writes one JSON file. qipi never deletes a record.
 - A file that cannot be read or parsed, carries another version, or has a time that will
   not parse is counted in `skipped` (`src/records.rs:parse`).
 - Records come back newest first by `copied_at`; on a tie, by file name, descending.
+  Each carries its file name (`src/records.rs:Named`), the record's identity.
 
 **Tests:** A6's guard table and a round trip in `src/records.rs`; modes in A2.

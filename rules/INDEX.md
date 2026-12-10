@@ -2,15 +2,19 @@
 
 # Rules
 
-- **[clipboard](clipboard.md)** — generated 2026-12-05 · 1 source · 34/40 lines
+- **[clipboard](clipboard.md)** — generated 2026-12-10 · 1 source · 40/40 lines
   the clipboard interface, the NSPasteboard form of it, how the general pasteboard is guarded, and the in-memory form tests use
 - **[copy](copy.md)** — generated 2026-12-05 · 1 source · 40/40 lines
   the qipi copy flow: what a file must be, the order of write, check and record, and the exit code and message for each outcome
-- **[list](list.md)** — generated 2026-12-05 · 1 source · 50/50 lines
-  the list's state, keys, mark, put-back, drawing (rows, preview, footer), the placeholders for control characters, and local time
-- **[main](main.md)** — generated 2026-12-05 · 1 source · 34/35 lines
+- **[list-draw](list-draw.md)** — generated 2026-12-10 · 1 source · 39/40 lines
+  how the list is drawn: rows, footer, preview, the placeholders for control characters, and local time
+- **[list](list.md)** — generated 2026-12-10 · 1 source · 50/50 lines
+  the list's state, keys, mark, put-back, the live loop and the reload that keeps the selection
+- **[main](main.md)** — generated 2026-12-10 · 1 source · 35/35 lines
   the command line (accepted forms, usage errors, help and version), the order of parsing, resolving and dispatch, exit codes, and the list's terminal handling
-- **[records](records.md)** — generated 2026-12-05 · 1 source · 39/40 lines
+- **[records](records.md)** — generated 2026-12-10 · 1 source · 40/40 lines
   the record file format and name, how a record is written (modes, temporary name, the debug-kind guard), and how records are loaded, skipped and ordered
 - **[targets](targets.md)** — generated 2026-12-05 · 1 source · 38/40 lines
   how a run picks its pasteboard and records directory from QIPI_PASTEBOARD, QIPI_HOME and HOME, in each build kind, and what it refuses
+- **[watch](watch.md)** — generated 2026-12-10 · 1 source · 30/30 lines
+  the check that keeps a live list current: what it reads and stores, when it reads the clipboard's data, the second read, and what it returns

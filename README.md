@@ -37,6 +37,10 @@ check fails, so the text can still be put back.
 Select the prompt you lost and press Enter. The clipboard holds it again, byte for byte.
 `● on clipboard` marks every record whose text is on the clipboard right now.
 
+The list updates while it is open, with no key to press. A prompt copied a moment ago
+shows up as the top row, and the mark follows the clipboard: when anything else is
+copied, in any application, the mark moves or goes within about half a second.
+
 - **macOS only.** Written in Rust with Ratatui. The clipboard is used through
   `NSPasteboard` directly, so the locale does not matter.
 - **Nothing runs in the background.** Only what goes through `qipi copy` is recorded.
@@ -60,11 +64,12 @@ qipi is not on crates.io. Build it from a clone of this repository, with a Rust 
 installed:
 
 ```
-cargo install --path .
+cargo install --locked --path .
 ```
 
-That installs the `qipi` command. The crate is named `qipi-cli`, because the name `qipi`
-on crates.io belongs to an unrelated project.
+That installs the `qipi` command, built against the `Cargo.lock` the tests ran against.
+The crate is named `qipi-cli`, because the name `qipi` on crates.io belongs to an
+unrelated project.
 
 ## Development
 
@@ -79,8 +84,8 @@ From Quechua *q'ipi*: the bundle carried on one's back.
 ## Design
 
 Specs are in [`specs/`](specs/INDEX.md). The first is
-[qp-001](specs/copy_and_list_spec.md), whose Phase 1 is what is built here. What the code
-does now is described in [`rules/`](rules/INDEX.md).
+[qp-001](specs/copy_and_list_spec.md), whose Phases 1 and 2 are what is built here. What
+the code does now is described in [`rules/`](rules/INDEX.md).
 
 ## License
 

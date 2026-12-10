@@ -15,7 +15,7 @@ phases:
     by: null
   - name: "Phase 2 — the live list"
     reviewed: 2026-12-10
-    shipped: null
+    shipped: 2026-12-10
     cut: null
     by: null
   - name: "Phase 3 — qipi --follow"
@@ -594,6 +594,11 @@ M4 observes it.
   over a run of an hour or more at Phase 3 gate M4. No automated gate can observe it: a
   test pasteboard always allows access. Not a blocker unless an alert appears; if one
   does, it joins OQ-1's second half.)*
+  **The list's half observed 2026-12-10, at M3: no alert.** On macOS 26.6.2 (25G83), with
+  0.2.0 installed and the list open on the general clipboard, reading `changeCount` twice
+  a second and the data after the change, no pasteboard privacy alert appeared, while the
+  list sat open or at the `qipi copy` (§6). **The stream's half stays open**: a run of an
+  hour or more, with copies from other applications, at Phase 3's M4.
 - **OQ-7** — What would a panel program have to build to show qipi's records from
   `qipi --follow` (§2.12)? *(needs-input: for the panel's own project to decide. Nothing in
   this repository waits on it, and nothing is written there from here.)* The brief below
@@ -1163,3 +1168,82 @@ replaced.
 - Esc does nothing. It is not among §2.8's keys.
 - `--help` and `--version` exit 0 after the arguments are parsed and before `resolve`
   runs, so a debug build answers them without the test variables.
+
+## 6. Phase 2 outcomes (2026-12-10)
+
+Appended at close-out. The sections above stay as reviewed. Built on branch `qp-001-p2`.
+
+**Predictions**
+
+- **PR6 — held.** Predicted: never over 600 ms, and 250 ms on average, give or take
+  150 ms. Measured in A11, from `qipi copy` exiting to the new row reaching the
+  pseudo-terminal: 336.1, 111.5, 374.5, 89.8 and 263.4 ms; mean 235.1 ms, at most
+  374.5 ms.
+- **PR7 — held.** Predicted: an unchanged check under 100 µs on average, and under 30 ms
+  of CPU over 30 idle seconds.
+  - Per check: 2.1 µs on average over 1,000 checks, in the release profile, on a named
+    pasteboard, with 1,000 records in the directory.
+  - Over 30 idle seconds: 13.40 ms of CPU. It was read with `proc_pid_rusage`
+    (`RUSAGE_INFO_V2`, user plus system time, converted with the Mach timebase), and
+    `ps -o time=` read 0:00.01 before and 0:00.02 after, which agrees. The child was the
+    debug binary, so the figure is an upper bound for a release build. Nothing was
+    written to the terminal in those 30 s.
+- **PR8 — held.** Predicted: under 150 ms for a reload after one new record, with the
+  mark and one draw, and under 5 ms for a clipboard change alone. Measured with 1,000
+  records of 16,384 bytes, five runs each:
+  - reload, mark and draw: 32.90, 22.99, 25.45, 16.34 and 17.40 ms;
+  - mark and draw alone: 0.75, 0.74, 0.71, 0.71 and 0.70 ms.
+- **PR5, re-run** on the Phase 2 code: 28.1, 21.7, 19.9, 25.0 and 26.3 ms, still under
+  its 200 ms.
+
+**Gates**
+
+- **A9 to A11 pass, and A1 to A8 still pass**, in `cargo test`: 49 unit tests and 16
+  binary-level tests (14 in `tests/copy.rs`; A3 and A11 in `tests/list.rs`).
+  - A9 is eight tests of the check in `src/watch.rs` and eleven of the list in
+    `src/list.rs`.
+  - A10 is one test of the loop on a scripted event source and clocks.
+  - A11 ran five copies on a 120×40 pseudo-terminal; each reached it within 1 s.
+- **A16 passes.** The child's resident size was 30,320 KB after round 5 and 30,416 KB
+  after round 25: a growth of 96 KB, against a bound of 40 MB. Every round's mark landed
+  within 2 s.
+- **The other checks pass:**
+  - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`;
+  - `cargo build --release`, and `cargo build --release --locked`, with `Cargo.lock`
+    moved to 0.2.0 in the same commit as `Cargo.toml`;
+  - `generalPasteboard` occurs exactly once in `src/`, and none of the three names
+    occurs in `tests/`;
+  - the debug binary's `qipi --version` printed exactly `qipi 0.2.0`;
+  - `publish = false` is still set.
+- **M3 passed**, run by the owner on 2026-12-10, after installing 0.2.0 from the branch
+  with `cargo install --locked`; `qipi --version` printed `qipi 0.2.0`:
+  - with `qipi` open in one terminal and no key pressed, a `qipi copy` from another
+    terminal put the new row at the top, with the mark;
+  - the mark left the other rows;
+  - `q` quit;
+  - no pasteboard privacy alert appeared, while the list was open or at the copy
+    (OQ-6).
+
+**The build is two commits, not three.** The plan named three: the clipboard first, then
+the live list, then the pseudo-terminal tests. The clipboard commit alone would have
+added `change_count` with nothing calling it, and `cargo clippy -- -D warnings` fails on
+unused code, so it was folded into the live list's commit. Each of the two builds,
+passes clippy and passes `cargo test` on its own.
+
+**Behaviour the spec does not spell out**, as built:
+
+- A key's own read of the clipboard does not cancel a second read that is pending (R3-1,
+  left to the plan). It costs at most one read.
+- When a check redraws (`src/list.rs:apply`): the first read after the count moved
+  always redraws, even when no row's mark changes; a second read redraws only when the
+  mark it computes changed; a change of local date redraws; a reload redraws as §2.11
+  says, and also when a failure message appears, changes or goes.
+- The list redraws after every terminal event, not only after a key or a resize.
+- A failed reload says " the records could not be reloaded: " and the error, in the
+  status line beside put-back's own message rather than in place of it.
+- The check's three outcomes are `src/watch.rs:Data`: `Unread`, `NoText` and `Bytes`. The
+  enum is not named `Read` because clippy refuses a variant, `NotRead`, that ends with
+  its enum's name.
+- `src/copy.rs` changed by one line of test code: its test helper takes the record out
+  of `src/records.rs:Named`, now that a loaded record carries its file name. The copy
+  flow is unchanged, and so is `rules/copy.md`.

@@ -6,7 +6,7 @@ covers: >
   the command line (accepted forms, usage errors, help and version), the order of
   parsing, resolving and dispatch, exit codes, and the list's terminal handling
 max_lines: 35
-generated: 2026-12-05
+generated: 2026-12-10
 ---
 
 # Main
@@ -36,8 +36,9 @@ exits 1), open the clipboard (`src/main.rs:open_clipboard`), run `rules/copy.md`
 
 **List** (`src/main.rs:list_command`)
 1. If stdin or stdout is not a terminal, exit 1 with a message and draw nothing.
-2. Open the clipboard and load the records. Records that cannot be read exit 1.
-3. Build the list with the time at opening and the system's local time.
+2. Open the clipboard, run the check's first call (`rules/watch.md`), load the records.
+   Records that cannot be read exit 1.
+3. Build the list with that call's bytes, the time at opening and the local time.
 4. `ratatui::init()` enters raw mode and installs a panic hook that restores the terminal;
    `ratatui::restore()` runs after the loop, whatever the result.
 
