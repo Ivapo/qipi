@@ -14,7 +14,7 @@ phases:
     cut: null
     by: null
   - name: "Phase 2 — the live list"
-    reviewed: null
+    reviewed: 2026-12-10
     shipped: null
     cut: null
     by: null
@@ -319,17 +319,43 @@ when rows are added above it.
 
 - the clipboard's change count, `NSPasteboard`'s `changeCount`, which the pasteboard raises
   each time any program replaces its contents;
-- the records directory's state: whether it exists and, if it does, its modification time.
+- the records directory's state: the result of one `stat` of its path, following
+  symlinks. That is "absent" when nothing is there, the entry's file type and modification
+  time when something is, or the error `stat` returned. Any difference from the state last
+  seen is a change.
 
-When the count differs from the last one seen, the list reads the clipboard's data once
-and recomputes the mark by §2.8's rule, which is unchanged. When the directory's state
-differs, it reloads the records. When neither differs, it reads nothing else and draws
-nothing.
+When the count differs from the last one seen, the check reads the clipboard's data once
+and hands it to the caller, which recomputes the mark by §2.8's rule, unchanged. When the
+directory's state differs, the caller reloads the records and recomputes the mark against
+the bytes last read. When neither differs, nothing else is read and nothing is drawn.
+
+The check never sleeps or blocks, and holds no timer: its caller decides when it runs. It
+does not decide what a failure means either. A `stat` error is a state like any other,
+and the reload it triggers is the caller's to handle (below).
+
+**It starts with nothing seen.** Its first call therefore finds both changed, reads the
+data and lets the caller load the records. The opening load and mark are that first
+call's, so nothing lands unseen between opening and watching, and nothing is read twice.
 
 **The order makes it lossless.** The check reads the count and the directory's state
 before the data and the records, and stores what it read. A change that lands after that
 moment differs from what was stored, so the next check catches it. The worst case is one
 redundant reload.
+
+**One gap is inside a single copy.** A copy to the pasteboard is two calls: clearing it,
+which raises the count, then setting the data, which does not (measured in review,
+2026-12-10). A check that lands between the two sees a new count and no text, and the
+count will not move again when the text arrives. So when the first read after a count
+change finds no text, the next check reads the data once more, even with the count
+unchanged. A second read that also finds no text arms no third. That is one extra read
+per such change, and it bounds the cost of a clipboard that holds no text at all, such
+as a copied image. The limit: a writer that takes longer than one period between
+clearing and setting is seen only at the next change or key press.
+
+**A read that finds no text is a result, not a miss.** The check tells "not read" apart
+from "read, and no text". The second clears the mark from every row, as §2.8's rule does
+with no text to equal: an image copied over a marked prompt takes the mark off. A second
+read draws only when the mark it computes differs from the one shown.
 
 **Why the directory's modification time (decision, recorded: 2026-12-10).** A record
 arrives by a rename into the directory (§2.5). Adding, renaming or removing an entry sets
@@ -354,26 +380,34 @@ ignored); the rename then sets a later time, and the next check reloads again.
 **A reload replaces the rows whole**, through `src/records.rs:load` as at opening, rather
 than reading only what is new. At a thousand records it costs tens of milliseconds
 (PR5, PR8), once per copy, and there is no second loading path to keep in step with the
-first. A reload that finds the same records draws nothing.
+first. A reload that finds the same file names in the same order and the same count of
+skipped files draws nothing. A new unparseable file changes only the count, and that is a
+draw.
 
 **The selection follows its record.** A record's identity in the list is its file name,
 unique by §2.5's naming. After a reload the selection is on the record it was on, wherever
 that record now sits, and an open preview stays on it at the same scroll. If the record is
 gone, removed by hand, the selection takes the row now at the same position, or the last
-row. With no rows left, the preview closes.
+row, and an open preview shows that row's record from its top. With no rows left, the
+preview closes. A list that had no rows and gains some puts the selection on the newest.
 
 **"Today" moves.** Which rows show `HH:MM` and which a date (§2.8) was fixed when the list
 opened. A live list may stay open past midnight, so each check takes the time again, and
-a change of local date counts as a change.
+a change of local date counts as a change. Two clocks, for two jobs: the period is timed
+on a monotonic clock, so a wall-clock step cannot stretch it, and "today" comes from the
+wall clock.
 
-**Keys stay as they are**, and each still redraws and recomputes the mark (§2.8). Enter's
-own write raises the change count, so the next check recomputes the mark once more: one
-redundant redraw, accepted rather than special-cased. Keys do not postpone the check: it
-falls due 500 ms after the last one, whatever arrived in between.
+**Keys stay as they are**, and each still redraws and recomputes the mark (§2.8), reading
+the clipboard; those bytes become the bytes last read. Enter's own write raises the
+change count, so the next check recomputes the mark once more: one redundant redraw,
+accepted rather than special-cased. Keys do not postpone the check: it falls due 500 ms
+after the last one, whatever arrived in between.
 
-**A reload that fails**, for instance because the directory has become unreadable, keeps
-the rows on screen and says so in the status line. The next change of state retries. Only
-at opening does an unreadable records directory exit 1, as now.
+**A reload that fails**, for instance because a regular file now stands where the
+directory was, keeps the rows on screen and says so in the status line. The next change
+of state retries, and a reload that succeeds clears the message. Only at opening does an
+unreadable records directory exit 1, as now. A change of permissions alone does not
+change the directory's modification time, so it is not seen until something else changes.
 
 **What watching costs on the general pasteboard.** While a list is open, every
 replacement of the clipboard's contents, each ⌘C in any application, is followed within
@@ -382,7 +416,9 @@ and OQ-1 apply at that frequency. Whether reading `changeCount` alone counts as 
 the SDK header does not say (OQ-6).
 
 **The check is its own module**, `src/watch.rs`, because `qipi --follow` (§2.12) uses the
-same one.
+same one. It knows nothing of the terminal, the list or "today": it takes the clipboard
+and the records directory's path, and everything above that is not the caller's is its
+own, the opening state and the second read included.
 
 ### 2.12 qipi --follow (Phase 3)
 
@@ -669,33 +705,48 @@ says otherwise.
   `src/clipboard.rs:MacPasteboard` returns `changeCount`, through the pasteboard it already
   opens, so §2.9's single call to `generalPasteboard` stays single.
   `src/clipboard.rs:MemClipboard` raises its count on each write; it can be given bytes as
-  another program's copy would give them; and it counts its data reads, for A9.
-- `src/watch.rs`, new: the check. It keeps the last count and directory state seen, and
-  one call reads both, stores them, and says which changed. The 500 ms period is a named
-  constant there.
+  another program's copy would give them, and be cleared without data as a copy is
+  between its two calls; and it counts its data reads and its change-count reads, for A9
+  and A10.
+- `src/watch.rs`, new: the check (§2.11). It starts with nothing seen and keeps the last
+  count and directory state seen. One call reads both and stores them. It reads the data
+  when the count changed, and once more at the next call when the first read after a
+  count change found no text; a second read never arms a third. It returns one of three
+  outcomes for the clipboard: not read; read, no text; read, these bytes. And it returns
+  whether the directory's state changed. It never sleeps or blocks. The 500 ms period is
+  a named constant there.
 - `src/records.rs`: `src/records.rs:Loaded` pairs each record with its file name.
   `src/records.rs:Record` is unchanged, so the copy flow is not touched.
-- `src/list.rs`: a reload that keeps the selection, and the date taken again at each check
-  (§2.11). `src/list.rs:run` waits for an event for at most the time left until the next
-  check, runs the check when it falls due, and draws after an event or a change and at no
-  other time. It takes its event source and its time as parameters: crossterm's
-  `event::poll` and `event::read` and the system clock from `main`, scripted ones in
-  tests.
-- `src/main.rs`: `src/main.rs:list_command` passes the records directory, the event source
-  and the clock.
-- `tests/`: A11, under a pseudo-terminal. `libc` joins the dev-dependencies for
-  `openpty`. The pseudo-terminal is given a size, because one of 0×0 gets nothing drawn.
+- `src/list.rs`: the mark computed from given bytes, as well as from a read; a reload that
+  keeps the selection; and the date taken again at each check (§2.11). `src/list.rs:run`
+  waits for an event for at most the time left until the next check, runs the check when
+  it falls due, and draws after an event or a change and at no other time. It is generic
+  over Ratatui's backend, so that A10 drives it on the test backend. It takes its event
+  source and its two clocks as parameters: crossterm's `event::poll` and `event::read`, a
+  monotonic clock and the wall clock from `main`, scripted ones in tests.
+- `src/main.rs`: `src/main.rs:list_command` makes the check, takes the opening load and
+  mark from its first call, and passes the check, the event source and the clocks.
+- `tests/`: A11, under a pseudo-terminal, through `libc`, already a dependency. The child
+  runs with the pseudo-terminal's slave as its controlling terminal (`login_tty` in
+  `pre_exec`), because crossterm takes the size from `/dev/tty`, and without that the
+  list would draw at the size of whatever terminal ran `cargo test`. The pseudo-terminal
+  is given a size, because one of 0×0 gets nothing drawn. A thread reads the master side
+  throughout, because a first draw is larger than the pseudo-terminal's buffer and the
+  child would block writing it.
 
 **Predictions**, written before any build. Each is recorded as held or not at close-out.
 
 - **PR6 — a copy reaches the open list within 600 ms.** From `qipi copy` exiting to the
   new row reaching the terminal: never over 600 ms, which is one check period plus a
   reload and a draw of a few records; 250 ms on average over A11's five copies, give or
-  take 100 ms.
+  take 150 ms. The mean of five delays spread evenly over one 500 ms period has a
+  standard deviation of about 65 ms, so ±100 ms would miss in about one run in eight with
+  nothing wrong.
 - **PR7 — an idle list costs under 0.1% of one core.** A check that finds nothing changed
-  (one change count, one `stat`) takes under 100 µs on a named pasteboard, with 1,000
-  records in the directory. Two checks a second then come to under 0.2 ms of CPU a second.
-  Over 30 idle seconds, the open list uses under 30 ms of CPU time.
+  (one change count, one `stat`) takes under 100 µs on average over 1,000 checks, on a
+  named pasteboard, with 1,000 records in the directory. Two checks a second then come to
+  under 0.2 ms of CPU a second. Over 30 idle seconds, the open list uses under 30 ms of
+  CPU time.
 - **PR8 — a thousand records cost under 150 ms per copy.** With 1,000 records of 16 KB
   each, four times PR5's size, in the release profile: a reload after one new record,
   with the mark and one draw, under 150 ms. A clipboard change alone, which is the mark
@@ -707,32 +758,46 @@ are recorded, and M3 passes.
 *A — automated, in `cargo test`, never touching the real clipboard or records:*
 
 - **A9 the check**, unit tests with `MemClipboard` and a temporary records directory:
+  - the first call reports both changed and reads the data once;
   - nothing changed: the check says so, the clipboard's data is not read, and no record is
     loaded;
   - another program's bytes raise the count: the mark moves to every matching row, or to
     none;
-  - a record written into the directory becomes the top row. With the selection on the
+  - the clipboard cleared without data, then given bytes with no further rise of the
+    count: the next check reads the data again and the mark follows the bytes; a check
+    after that, with nothing changed, reads nothing;
+  - the clipboard cleared and left without text while a row holds the mark: the mark
+    leaves every row; over the next five checks the data is read exactly once more, and
+    that read draws nothing;
+  - a record written into the directory becomes the top row, and gets the mark when its
+    text equals the bytes last read, with no data read for it. With the selection on the
     third row, after two more records land the selection is on the same record, now the
     fifth row; with the preview open on it, the preview still shows it at the same scroll;
   - a record file removed: its row goes, and a selection that was on it moves to the row
     now at its position, or to the last;
   - only a temporary file appears: no draw;
-  - the directory absent at opening, then created by a copy: the record appears;
+  - the directory absent at opening, then created by a copy: the record appears, selected;
   - the directory replaced by a regular file: the rows stay and the status line says the
-    reload failed;
-  - the clock moved past local midnight: a draw, and the rows of the day before now show
-    their date.
+    reload failed; the directory restored with a new record: the record appears and the
+    message is gone;
+  - the wall clock moved past local midnight: a draw, and the rows of the day before now
+    show their date.
 - **A10 the loop**, a unit test with a scripted event source and clock, on the test
   backend, counting draws: one draw at opening; twenty check periods with nothing changed
   add none; a raised count adds one; a new record adds one; a key adds one; a resize adds
   one. With a key arriving every 100 ms of scripted time, the check still runs every
-  500 ms.
-- **A11 the binary under a pseudo-terminal**, 120 columns by 40, with the test variables
-  and fixture records. After the first draw, the test runs `qipi copy` with the same
-  variables on a file whose name carries a token no earlier row holds, so that the redraw
-  writes it as one run whatever unchanged cells it skips. The token reaches the terminal
-  within 1 s of the copy exiting. Five copies at irregular intervals; each delay is
-  recorded for PR6. Then `q` exits 0, and the output ends by leaving the alternate screen.
+  500 ms, as `MemClipboard`'s count of change-count reads shows. A wall clock stepped
+  back an hour does not delay the next check.
+- **A11 the binary under a pseudo-terminal**, 120 columns by 40, as the child's
+  controlling terminal, with the test variables and fixture records. After the first
+  draw, the test runs `qipi copy` with the same variables on a file whose name carries a
+  token. Each token is made of characters that appear nowhere on the screen before it, in
+  no row, footer or status text and no earlier token, so that every cell it covers
+  changes and the redraw writes it as one run. The token reaches the terminal within 1 s
+  of the copy exiting. Five copies at irregular intervals; each delay is recorded for
+  PR6. Then `q` exits 0, and the output after the last draw leaves the alternate screen.
+  (It does not end there: the terminal, dropped after `ratatui::restore`, shows the
+  cursor last.)
 
 Also, as for Phase 1: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
 and `cargo build --release` pass, and the `git grep --untracked` check finds
