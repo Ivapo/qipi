@@ -9,6 +9,7 @@ compile_error!("the integration tests run the qipi binary and need debug asserti
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use objc2::msg_send;
 use objc2::rc::Retained;
@@ -129,6 +130,67 @@ impl World {
         self.configure(&mut command);
         command
     }
+
+    /// Runs `qipi copy` on `name` in the working directory, with `text` in it, and asserts
+    /// that it exits 0. Returns when the copy exited.
+    pub fn copy(&self, name: &str, text: &[u8]) -> Instant {
+        let path = self.work.join(name);
+        std::fs::write(&path, text).unwrap();
+        let output = self.qipi().arg("copy").arg(&path).output().unwrap();
+        let exited = Instant::now();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        exited
+    }
+}
+
+/// A process's resident size in KB, from `ps -o rss=`.
+pub fn rss_kb(pid: u32) -> u64 {
+    let output = Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// A process's user and system CPU time, from `proc_pid_rusage`, which reports it in Mach
+/// time units, converted with the Mach timebase. libc marks the timebase deprecated in
+/// favour of another crate; it is still the system's call.
+#[allow(deprecated)]
+pub fn cpu_time(pid: u32) -> std::time::Duration {
+    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is a `rusage_info_v2`, the flavor asked for.
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            pid as libc::c_int,
+            libc::RUSAGE_INFO_V2,
+            (&mut info as *mut libc::rusage_info_v2).cast(),
+        )
+    };
+    assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+    let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
+    // SAFETY: writes only into `timebase`.
+    let result = unsafe { libc::mach_timebase_info(&mut timebase) };
+    assert_eq!(result, 0);
+    let ticks = u128::from(info.ri_user_time + info.ri_system_time);
+    let nanos = ticks * u128::from(timebase.numer) / u128::from(timebase.denom);
+    std::time::Duration::from_nanos(nanos as u64)
+}
+
+/// A process's CPU time as `ps -o time=` prints it, a cross-check of `cpu_time`.
+pub fn ps_time(pid: u32) -> String {
+    let output = Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 pub fn qipi_binary() -> &'static str {
@@ -318,53 +380,189 @@ pub mod pty {
             }
         }
 
-        /// The child's resident size in KB, from `ps -o rss=`.
+        /// The child's resident size in KB.
         pub fn rss_kb(&self) -> u64 {
-            let output = std::process::Command::new("ps")
-                .args(["-o", "rss=", "-p", &self.child.id().to_string()])
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .parse()
-                .unwrap()
+            super::rss_kb(self.child.id())
         }
 
-        /// The child's user and system CPU time, from `proc_pid_rusage`, which reports it
-        /// in Mach time units, converted with the Mach timebase. libc marks the timebase
-        /// deprecated in favour of another crate; it is still the system's call.
-        #[allow(deprecated)]
+        /// The child's user and system CPU time.
         pub fn cpu_time(&self) -> Duration {
-            let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
-            // SAFETY: the buffer is a `rusage_info_v2`, the flavor asked for.
-            let result = unsafe {
-                libc::proc_pid_rusage(
-                    self.child.id() as libc::c_int,
-                    libc::RUSAGE_INFO_V2,
-                    (&mut info as *mut libc::rusage_info_v2).cast(),
-                )
-            };
-            assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
-            let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
-            // SAFETY: writes only into `timebase`.
-            let result = unsafe { libc::mach_timebase_info(&mut timebase) };
-            assert_eq!(result, 0);
-            let ticks = u128::from(info.ri_user_time + info.ri_system_time);
-            let nanos = ticks * u128::from(timebase.numer) / u128::from(timebase.denom);
-            Duration::from_nanos(nanos as u64)
+            super::cpu_time(self.child.id())
         }
 
-        /// The child's CPU time as `ps -o time=` prints it, a cross-check of `cpu_time`.
+        /// The child's CPU time as `ps -o time=` prints it.
         pub fn ps_time(&self) -> String {
-            let output = std::process::Command::new("ps")
-                .args(["-o", "time=", "-p", &self.child.id().to_string()])
-                .output()
-                .unwrap();
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            super::ps_time(self.child.id())
         }
     }
 
     impl Drop for Screen {
+        fn drop(&mut self) {
+            if self.child.try_wait().ok().flatten().is_none() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+}
+
+/// `qipi --follow` run as a child, read as a consumer would (qp-001 gates A13 to A15): stdout
+/// is a pipe read only after `poll` says it is readable, with a deadline, so no read blocks
+/// past one; stdin is null; stderr is read after the child exits. Dropping the stdout end is
+/// how the test closes the stream.
+pub mod stream {
+    use std::collections::VecDeque;
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::World;
+
+    pub struct Stream {
+        pub child: Child,
+        stdout: Option<ChildStdout>,
+        /// Bytes read after the last newline.
+        pending: Vec<u8>,
+        /// Whole lines read and not yet taken, without their newline, each with the time
+        /// the chunk holding its newline was read.
+        lines: VecDeque<(String, Instant)>,
+        /// The child's stdout reached its end.
+        ended: bool,
+    }
+
+    impl Stream {
+        /// `qipi --follow` in `world`.
+        pub fn open(world: &World) -> Stream {
+            let mut command = world.qipi();
+            command.arg("--follow");
+            Stream::spawn(command)
+        }
+
+        /// Any command, with stdout and stderr piped.
+        pub fn spawn(mut command: Command) -> Stream {
+            command.stdout(Stdio::piped()).stderr(Stdio::piped());
+            let mut child = command.spawn().unwrap();
+            let stdout = child.stdout.take();
+            Stream {
+                child,
+                stdout,
+                pending: Vec::new(),
+                lines: VecDeque::new(),
+                ended: false,
+            }
+        }
+
+        /// The next line, without its newline, and when it arrived. `None` at the deadline,
+        /// or once stdout has ended and every line was taken.
+        pub fn next_line(&mut self, timeout: Duration) -> Option<(String, Instant)> {
+            let deadline = Instant::now() + timeout;
+            loop {
+                if let Some(line) = self.lines.pop_front() {
+                    return Some(line);
+                }
+                let now = Instant::now();
+                if self.ended || self.stdout.is_none() || now >= deadline {
+                    return None;
+                }
+                self.read_once(deadline - now);
+            }
+        }
+
+        /// Every line that arrives within `duration`.
+        pub fn lines_for(&mut self, duration: Duration) -> Vec<(String, Instant)> {
+            let deadline = Instant::now() + duration;
+            let mut lines = Vec::new();
+            while let Some(line) =
+                self.next_line(deadline.saturating_duration_since(Instant::now()))
+            {
+                lines.push(line);
+            }
+            lines
+        }
+
+        /// Every line until stdout ends, waiting at most `timeout`. Panics if it has not
+        /// ended by then.
+        pub fn lines_to_end(&mut self, timeout: Duration) -> Vec<String> {
+            let lines = self.lines_for(timeout);
+            assert!(self.ended, "stdout still open after {timeout:?}");
+            lines.into_iter().map(|(line, _)| line).collect()
+        }
+
+        /// Waits up to `wait` for stdout to be readable, then reads once.
+        fn read_once(&mut self, wait: Duration) {
+            let stdout = self.stdout.as_mut().unwrap();
+            let mut poll = libc::pollfd {
+                fd: stdout.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ms = wait.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+            // SAFETY: one `pollfd` on a descriptor this test owns.
+            let ready = unsafe { libc::poll(&mut poll, 1, ms) };
+            if ready < 0 {
+                let error = std::io::Error::last_os_error();
+                assert_eq!(
+                    error.kind(),
+                    std::io::ErrorKind::Interrupted,
+                    "poll: {error}"
+                );
+                return;
+            }
+            if ready == 0 {
+                return;
+            }
+            let mut chunk = vec![0; 1 << 16];
+            // Readable, so this returns what is there without blocking.
+            let n = stdout.read(&mut chunk).unwrap();
+            let at = Instant::now();
+            if n == 0 {
+                self.ended = true;
+                return;
+            }
+            self.pending.extend_from_slice(&chunk[..n]);
+            while let Some(newline) = self.pending.iter().position(|byte| *byte == b'\n') {
+                let line: Vec<u8> = self.pending.drain(..=newline).collect();
+                let line = String::from_utf8(line[..line.len() - 1].to_vec()).unwrap();
+                self.lines.push_back((line, at));
+            }
+        }
+
+        /// Closes the test's end of stdout, as a reader that goes away does. Returns when.
+        pub fn close(&mut self) -> Instant {
+            drop(self.stdout.take());
+            Instant::now()
+        }
+
+        /// The child's exit status and when it was seen, waiting at most `timeout`; `None`
+        /// if it still runs.
+        pub fn exit(&mut self, timeout: Duration) -> Option<(ExitStatus, Instant)> {
+            let deadline = Instant::now() + timeout;
+            loop {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    return Some((status, Instant::now()));
+                }
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// The child's stderr, read whole. Call it after the child exited.
+        pub fn stderr(&mut self) -> String {
+            let mut stderr = String::new();
+            self.child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut stderr)
+                .unwrap();
+            stderr
+        }
+    }
+
+    impl Drop for Stream {
         fn drop(&mut self) {
             if self.child.try_wait().ok().flatten().is_none() {
                 let _ = self.child.kill();

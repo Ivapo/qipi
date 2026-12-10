@@ -3,8 +3,7 @@
 
 mod common;
 
-use std::fs;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::World;
 use common::pty::Screen;
@@ -24,22 +23,6 @@ fn a3_list_with_its_output_piped_exits_1_without_drawing() {
     assert!(!message.contains('\u{1b}'), "{message}");
 }
 
-/// Runs `qipi copy` on `name` in the world's working directory, with `text` in it.
-/// Returns when the copy has exited.
-fn copy(world: &World, name: &str, text: &[u8]) -> Instant {
-    let path = world.work.join(name);
-    fs::write(&path, text).unwrap();
-    let output = world.qipi().arg("copy").arg(&path).output().unwrap();
-    let exited = Instant::now();
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    exited
-}
-
 /// A word of the footer, which shows on the first draw. Within a word every cell differs
 /// from a blank one, so the draw writes it as one run.
 const FIRST_DRAW_SEEN: &[u8] = b"preview";
@@ -53,8 +36,8 @@ fn a11_copies_reach_the_open_list() {
     let world = World::new("a11");
     // Fixture records, all lowercase: the tokens below are uppercase, and so appear
     // nowhere on the screen before they do.
-    copy(&world, "review-the-parser.txt", b"review the parser\n");
-    copy(&world, "next-step.txt", b"next step\n");
+    world.copy("review-the-parser.txt", b"review the parser\n");
+    world.copy("next-step.txt", b"next step\n");
 
     let mut screen = Screen::open(&world, 120, 40);
     screen
@@ -68,11 +51,7 @@ fn a11_copies_reach_the_open_list() {
     for (token, gap) in tokens.iter().zip(gaps_ms) {
         std::thread::sleep(Duration::from_millis(gap));
         let from = screen.len();
-        let exited = copy(
-            &world,
-            &format!("{token}.txt"),
-            format!("{token}\n").as_bytes(),
-        );
+        let exited = world.copy(&format!("{token}.txt"), format!("{token}\n").as_bytes());
         let (_, arrived) = screen
             .wait_for(from, token.as_bytes(), Duration::from_secs(5))
             .unwrap_or_else(|| panic!("{token} never reached the terminal"));
@@ -114,7 +93,7 @@ fn a11_copies_reach_the_open_list() {
 fn a16_the_lists_reads_do_not_pile_up() {
     const T: &[u8] = b"the short text\n";
     let world = World::new("a16");
-    copy(&world, "short.txt", T);
+    world.copy("short.txt", T);
     world.pasteboard.put(b"not the short text\n");
 
     let mut screen = Screen::open(&world, 120, 40);
@@ -160,7 +139,7 @@ fn a16_the_lists_reads_do_not_pile_up() {
 #[ignore = "PR7 measurement, 30 s: cargo test --test list -- --ignored --nocapture"]
 fn pr7_an_idle_list_for_30_seconds() {
     let world = World::new("pr7");
-    copy(&world, "review-the-parser.txt", b"review the parser\n");
+    world.copy("review-the-parser.txt", b"review the parser\n");
     let mut screen = Screen::open(&world, 120, 40);
     screen
         .wait_for(0, FIRST_DRAW_SEEN, Duration::from_secs(5))
