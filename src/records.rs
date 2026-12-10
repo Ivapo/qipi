@@ -17,7 +17,7 @@ use crate::targets;
 pub const VERSION: u32 = 1;
 
 /// RFC 3339 in UTC, always with a six-digit fraction.
-const COPIED_AT: &[BorrowedFormatItem<'static>] =
+pub(crate) const COPIED_AT: &[BorrowedFormatItem<'static>] =
     format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z");
 /// The same instant, as a file name.
 const FILE_STAMP: &[BorrowedFormatItem<'static>] =

@@ -3,6 +3,7 @@
 
 mod clipboard;
 mod copy;
+mod follow;
 mod list;
 mod records;
 mod targets;
@@ -22,21 +23,25 @@ use crate::watch::Watch;
 const USAGE: &str = "\
 usage: qipi               list what was copied; Enter puts one back on the clipboard
        qipi copy <file>   put a UTF-8 text file on the clipboard, check it, record it
+       qipi --follow      stream the records and the mark as JSON lines, for another program
        qipi --help | --version";
 
 enum Command {
     List,
     Copy(OsString),
+    Follow,
     Help,
     Version,
 }
 
-/// Anything but these is a usage error: `copy` with no file, with `-`, or with two.
+/// Anything but these is a usage error: `copy` with no file, with `-`, or with two, and
+/// `--follow` with anything after it.
 fn parse(args: &[OsString]) -> Option<Command> {
     match args {
         [] => Some(Command::List),
         [flag] if flag == "--help" || flag == "-h" => Some(Command::Help),
         [flag] if flag == "--version" || flag == "-V" => Some(Command::Version),
+        [flag] if flag == "--follow" => Some(Command::Follow),
         [command, file] if command == "copy" && file != "-" => Some(Command::Copy(file.clone())),
         _ => None,
     }
@@ -62,7 +67,7 @@ fn run() -> i32 {
             println!("qipi {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
-        Command::List | Command::Copy(_) => {}
+        Command::List | Command::Copy(_) | Command::Follow => {}
     }
 
     let env: HashMap<OsString, OsString> = std::env::vars_os().collect();
@@ -76,6 +81,7 @@ fn run() -> i32 {
 
     match command {
         Command::Copy(file) => copy_command(&file, &targets, &env),
+        Command::Follow => follow_command(&targets),
         _ => list_command(&targets),
     }
 }
@@ -170,6 +176,47 @@ fn list_command(targets: &Targets) -> i32 {
     }
 }
 
+/// `qipi --follow` (qp-001 §2.12). Everything that can fail before the first line fails
+/// here, with one line on stderr and nothing on stdout: the clipboard that will not open,
+/// and the first load. The header goes out only after both succeed.
+fn follow_command(targets: &Targets) -> i32 {
+    let clipboard = match open_clipboard(targets) {
+        Ok(clipboard) => clipboard,
+        Err(code) => return code,
+    };
+    // As for the list: the first load and mark are the check's first call (qp-001 §2.11).
+    let mut watch = Watch::new(&targets.records_dir);
+    let first = watch.check(&clipboard);
+    let loaded = match records::load(&targets.records_dir) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            eprintln!(
+                "qipi: cannot read the records in {}: {error}",
+                targets.records_dir.display()
+            );
+            return 1;
+        }
+    };
+    let state = follow::State {
+        records: loaded.records,
+        clipboard: first.clipboard.bytes().map(<[u8]>::to_vec),
+    };
+    let end = follow::run(
+        &mut io::stdout().lock(),
+        &clipboard,
+        &mut watch,
+        &targets.records_dir,
+        state,
+    );
+    match end {
+        follow::End::ReaderGone => 0,
+        follow::End::Failed(message) => {
+            eprintln!("qipi: {message}");
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,6 +226,7 @@ mod tests {
         parse(&args).map(|command| match command {
             Command::List => "list",
             Command::Copy(_) => "copy",
+            Command::Follow => "follow",
             Command::Help => "help",
             Command::Version => "version",
         })
@@ -190,12 +238,15 @@ mod tests {
         assert_eq!(parsed(&["copy", "notes/a.txt"]), Some("copy"));
         assert_eq!(parsed(&["--help"]), Some("help"));
         assert_eq!(parsed(&["-V"]), Some("version"));
+        assert_eq!(parsed(&["--follow"]), Some("follow"));
         for usage_error in [
             &["copy"][..],
             &["copy", "-"],
             &["copy", "a.txt", "b.txt"],
             &["list"],
-            &["--follow"],
+            &["--follow", "extra"],
+            &["--follow", "--follow"],
+            &["follow"],
             &["copy", "--help", "x"],
         ] {
             assert_eq!(parsed(usage_error), None, "{usage_error:?}");

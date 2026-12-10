@@ -52,6 +52,13 @@ pub fn system_local(instant: OffsetDateTime) -> OffsetDateTime {
         .map_or(instant, |offset| instant.to_offset(offset))
 }
 
+/// The mark's rule (qp-001 §2.8): a record is on the clipboard when its text equals the
+/// clipboard's plain-text data, byte for byte. `None`, no text, marks nothing. The list and
+/// the stream (§2.12) both mark with this.
+pub fn on_clipboard(text: &str, clipboard: Option<&[u8]>) -> bool {
+    clipboard == Some(text.as_bytes())
+}
+
 struct Entry {
     /// The record's file name: its identity, which the selection follows.
     name: String,
@@ -140,7 +147,7 @@ impl List {
     fn mark(&mut self) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
-            let marked = self.last.as_deref() == Some(entry.record.text.as_bytes());
+            let marked = on_clipboard(&entry.record.text, self.last.as_deref());
             changed |= marked != entry.marked;
             entry.marked = marked;
         }
