@@ -19,7 +19,7 @@ phases:
     cut: null
     by: null
   - name: "Phase 3 — qipi --follow"
-    reviewed: null
+    reviewed: 2026-12-10
     shipped: null
     cut: null
     by: null
@@ -445,22 +445,29 @@ named pasteboard and a temporary `QIPI_HOME`, and an installed qipi refuses both
 variables. It needs no terminal, never touches one, and never reads stdin.
 
 `qipi --version` is the probe a consumer runs first. It already answers before `resolve`
-(§5), so it needs no setup and touches nothing. A qipi built before Phase 3 answers
-`--follow` with its usage on stderr and exit 2, and writes nothing to stdout: unlike an oko
-predating its stream, it never takes over a terminal.
+(§5), so it needs no setup and touches nothing. It shows that qipi is present, not that
+it has the stream: every build answers it, and the version is not raised for Phase 3. A
+qipi built before Phase 3 answers `--follow` with its usage on stderr and exit 2, and
+writes nothing to stdout: unlike an oko predating its stream, it never takes over a
+terminal. So exit 2 with nothing on stdout is how a consumer learns this qipi has no
+stream.
 
-**The header**, once and first: `{"qipi":"<crate version>","schema":1}`. A consumer that
+**The header**, once and first: `{"qipi":"<crate version>","schema":1}`. It is written
+only after the targets resolve and the first load succeeds, with the first snapshot right
+behind it, so a failure before that leaves stdout empty (end 3 below). A consumer that
 meets a `schema` it does not know shows nothing and says so. A key added later keeps
 schema 1, because a consumer ignores a key it does not read; removing a key, or changing
 what one means, raises it.
 
 **A line** is one snapshot, which replaces the one before: `{"rows":[…],"total":N}`.
 `rows` holds the newest 50 records, newest first, in the list's order; `total` is the
-number of records loaded. Each row has these keys, in this order, and no others:
+number of records loaded. With no records, or no records directory yet, the line is
+`{"rows":[],"total":0}`, which is a state like any other. Each row has these keys, in
+this order, and no others:
 
 | Key | Value |
 |---|---|
-| `copied_at` | as stored: RFC 3339, UTC, with fraction (§2.5) |
+| `copied_at` | the record's time in UTC, formatted as `qipi copy` writes it (`src/records.rs:COPIED_AT`): RFC 3339 with a six-digit fraction. For a record qipi wrote, that is the stored string (§2.5) |
 | `cwd` | as stored, whole |
 | `file` | as stored, whole |
 | `id` | the record's file name without `.json`: unique, never changes, and what a panel keeps its selection on |
@@ -479,16 +486,21 @@ shows.
   cross the pipe.
 - **No session id.** The list shows it only in the preview. It is also a value qipi only
   observes (§2.7), and a panel has nothing to join it with.
-- **Raw values, not drawn ones**, as in oko's stream. `cwd` and `file` are whole; taking
-  the last component and the file name is the panel's drawing. `copied_at` is the instant:
-  whether a row reads `HH:MM` or a date depends on "today", which changes while the stream
-  runs. A line that carried the drawn time would have to be rewritten at midnight, with
-  nothing in the records having changed. A path may hold control characters. JSON escapes
-  them; keeping them away from a terminal is the panel's job, as §2.8 makes it the list's.
+- **Raw values, not drawn ones.** `cwd` and `file` are whole, as oko's `path` is; taking
+  the last component and the file name is the panel's drawing. Time is where qipi parts
+  from oko, which publishes an age bucket so that its reader runs no clock. `copied_at` is
+  the instant: whether a row reads `HH:MM` or a date depends on "today", which changes
+  while the stream runs. A line that carried the drawn time would have to be rewritten at
+  midnight, with nothing in the records having changed. So the panel formats the time
+  itself, and redraws at local midnight on its own, since no line arrives then. A path
+  may hold control characters. JSON escapes the C0 controls, ESC among them, but passes
+  DEL, the C1 controls and U+2028 through as they are. Keeping all of them away from a
+  terminal is the panel's job, as §2.8 makes it the list's.
 - **Fifty rows, and the count.** Records are never deleted (OQ-4), so a line that carried
-  every one of them would grow without bound, and at a thousand records it would be over
-  200 KB, resent on every ⌘C. A panel is a few rows tall. Fifty rows cover any panel at
-  around 12 KB, and `total` tells the panel how many exist. The cost: a record older than
+  every one of them would grow without bound. A row is about 120 bytes plus its `cwd` and
+  `file`; with 80 bytes of each it is 280 bytes, so a thousand records would make a line
+  of 280 KB, resent on every ⌘C. A panel is a few rows tall. Fifty such rows cover any
+  panel at 14 KB, and `total` tells the panel how many exist. The cost: a record older than
   the newest fifty that is on the clipboard shows in no row. The prompt worth putting back
   is a recent one. **Accepted by the owner** (decision, recorded: owner, 2026-12-10): such
   a record shows in no row of the stream, and the full list is `qipi`.
@@ -498,24 +510,43 @@ re-marks, builds the line, and writes it only if it differs from the last line w
 ⌘C of text that no record holds, when none was marked, changes the count but not the line,
 so nothing is written.
 
-**The keepalive.** A bare newline is written when 5 s have passed since the last write, so
-a reader that has gone away is noticed within one interval. The loop already wakes every
-500 ms for the check, so the keepalive needs no thread of its own, unlike oko's, whose
-writer wakes only on a change.
+**The keepalive.** A bare newline is written 5 s after the last write, so a reader that
+has gone away is noticed within one interval. The loop sleeps until the earlier of the
+next check (500 ms after the last) and the keepalive's deadline, so the interval is 5 s
+and not rounded up to a check. It needs no thread of its own, unlike oko's, whose writer
+wakes only on a change.
+
+**What the loop keeps.** The records last loaded, texts included, so that a clipboard
+change alone re-marks without a reload; the clipboard's last result, bytes or no text,
+because a reload marks against it (§2.11); the last line written; and the time of the
+last write. Nothing else.
 
 **Three ways it ends**, and stdout carries the header, snapshots and keepalives, nothing
-else:
+else. stderr carries nothing until the stream ends, and then at most one line:
 
 1. The reader goes away. The next write fails, because Rust ignores `SIGPIPE`; the
    process exits 0, within 5 s.
-2. A failure mid-stream, such as a records directory that can no longer be read: one line
-   on stderr, exit 1.
+2. A failure mid-stream, such as a regular file standing where the records directory
+   was, so that a reload fails: one line on stderr, exit 1. Unlike the list (§2.11), the
+   stream does not keep its rows and wait: a reader cannot see a status line.
 3. A failure before the first line, such as a refusal (§2.9), a pasteboard that will not
    open, or unreadable records: one line on stderr, exit 1, and stdout stays empty.
 
+**Reads do not pile up (decision, recorded: review, 2026-12-10).** `dataForType:` returns
+an object that is released only when an autorelease pool drains, and a command-line
+process has no pool unless it makes one. Measured in review on test pasteboards, with the
+calls qipi makes: a reader without a pool kept every text it read, 37 reads of 1 MB
+adding 47 MB of resident memory and 16 reads of 4 MB adding 78 MB; with each read inside a
+pool, the same runs grew by 10 and 14 MB from the start, and 438 reads of 1 MB by 10 MB. A stream running for hours would keep, in its
+memory, a copy of everything copied in any application. So every call into the
+pasteboard in `src/clipboard.rs:MacPasteboard` runs inside `objc2::rc::autoreleasepool`,
+and the bytes are copied out before the pool drains. That is in the clipboard rather
+than in the stream's loop, so the list gets it too.
+
 **What it costs on the general pasteboard.** The stream reads the clipboard's data after
 every change for as long as its reader keeps it running, likely hours where a list is open
-for minutes. §2.11's paragraph on watching applies with that duration (OQ-1, OQ-6).
+for minutes. §2.11's paragraph on watching applies with that duration (OQ-1, OQ-6), and
+M4 observes it.
 
 ## 3. Open questions
 
@@ -551,33 +582,59 @@ for minutes. §2.11's paragraph on watching applies with that duration (OQ-1, OQ
   access for §2.10's privacy alert? The SDK header (`NSPasteboard.h`, macOS 26 SDK)
   documents the property without saying. Phases 2 and 3 read it twice a second for as
   long as a list or a stream is open, and read the data once after each change.
-  *(needs-input: observed by the owner at Phase 2 gate M3, on the general clipboard. No
-  automated gate can observe it: a test pasteboard always allows access. Not a blocker
-  unless an alert appears; if one does, it joins OQ-1's second half.)*
+  *(needs-input: observed by the owner at Phase 2 gate M3, on the general clipboard, and
+  over a run of an hour or more at Phase 3 gate M4. No automated gate can observe it: a
+  test pasteboard always allows access. Not a blocker unless an alert appears; if one
+  does, it joins OQ-1's second half.)*
 - **OQ-7** — What would a panel program have to build to show qipi's records from
   `qipi --follow` (§2.12)? *(needs-input: for the panel's own project to decide. Nothing in
-  this repository waits on it, and nothing is written there from here.)* Seen from this
-  side, a panel that already reads `oko --follow` would need:
-  1. **A probe.** Run `qipi --version` once, with a short timeout. Absent or failing means
-     the panel shows nothing and reports no error.
-  2. **A child.** Spawn `qipi --follow` with stdin null and stdout and stderr piped. Kill
-     and reap it when the panel closes; qipi also exits by itself within 5 s once its
-     stdout is closed.
-  3. **The header.** A `schema` other than 1 means show nothing and say so. Skip blank
-     lines, which are keepalives. Each other line is a whole snapshot that replaces the
-     last; a line that does not parse ends the stream.
-  4. **An empty stream.** A qipi built before Phase 3 (exit 2), a refusal or unreadable
-     records (exit 1) all write nothing to stdout. The reason is the last line of stderr.
-  5. **The rows.** For each, the last component of `cwd`, the file name of `file`, the
-     local time of `copied_at` (`HH:MM` today, the date otherwise), and the mark where
-     `on_clipboard` is true. Selection keyed on `id`. Control characters replaced before
-     drawing, as §2.8 does.
-  6. **No put-back.** `id` is there so that a later phase could add one without changing
-     the schema; this spec designs none.
-  7. **Its environment.** The panel's process must not pass on `QIPI_PASTEBOARD` or
-     `QIPI_HOME`, which an installed qipi refuses.
-  8. **Its own choices:** where the card sits, how many rows it shows (`total` says how many
-     exist), and what it shows when no record is on the clipboard.
+  this repository waits on it, and nothing is written there from here.)* The brief below
+  is meant to be read without this spec. Seen from this side, a panel that already reads
+  `oko --follow` would need:
+  1. **What the stream is.** qipi keeps the prompts that agent sessions copy with
+     `qipi copy`. `qipi --follow` reports them, newest first, and which of them is on the
+     clipboard now. It is show-only: no prompt text, no session id, and nothing that puts
+     a prompt back.
+  2. **A probe.** Run `qipi --version` once, with a short timeout. Absent or failing means
+     the panel shows nothing and reports no error. Success shows that qipi is installed,
+     not that it has the stream: an older qipi answers too, with the same version.
+  3. **A child.** Spawn `qipi --follow` with stdin null and stdout and stderr piped, from
+     an environment without `QIPI_PASTEBOARD` and `QIPI_HOME`, and with `HOME` set to an
+     absolute path. The qipi on `PATH` must be an installed release build: a release build
+     refuses to run if either variable is set, even empty, and a debug build refuses to run
+     without both. Kill and reap the child when the panel closes; qipi also exits by itself
+     within about 5 s once its stdout is closed.
+  4. **How it ends, by exit status.** Exit 2 with nothing on stdout: this qipi predates the
+     stream; show nothing and report no error (its stderr is the usage text, not a reason).
+     Exit 1: a failure, with or without lines before it; stderr's one line is the reason.
+     qipi writes nothing to stderr before it ends, so reading stderr after the end is safe.
+     Exit 0 happens only after the panel has closed its end.
+  5. **The header.** The first line is `{"qipi":"<version>","schema":1}`. A `schema` other
+     than 1 means show nothing and say so. Keys not listed here are to be ignored: one
+     added later keeps schema 1.
+  6. **The lines.** Blank lines are keepalives, one every 5 s; skip them. Every other line
+     is a whole snapshot that replaces the last, `{"rows":[…],"total":N}`, written only
+     when it differs from the one before. The first arrives right after the header,
+     without being asked. `{"rows":[],"total":0}` means there are no records yet, not
+     that the stream is still starting. A line that does not parse ends the stream.
+  7. **The rows**, newest first, at most 50; `total` counts all the records. Keys:
+     `copied_at`, an RFC 3339 instant in UTC; `cwd` and `file`, whole absolute paths;
+     `id`, stable and unique; `on_clipboard`, true or false. Draw, for each, the last
+     component of `cwd`, the file name of `file`, the local time of `copied_at` (`HH:MM`
+     today, the date otherwise), and a mark where `on_clipboard` is true. Keep the
+     selection on `id`. "Today" is the panel's to track: at local midnight it redraws on
+     its own, because no line arrives then. Replace control characters before drawing:
+     JSON escapes the C0 controls, but DEL, the C1 controls and U+2028 arrive as they are.
+  8. **No put-back.** `id` is there so that a later version could add one by naming the
+     record, without changing the schema; none is designed.
+  9. **What running it costs.** While the stream runs, qipi reads the general clipboard
+     after every change to it, in any application. Whether macOS's pasteboard privacy
+     alert would appear for that, and which application it would name, has not been
+     observed over a long run (OQ-1, OQ-6; Phase 3's M4).
+  10. **Its own choices:** where the card sits, how many rows it shows, and what it shows
+      when no row it has is marked. A marked record older than the newest 50 is in no
+      row, so "no row marked" does not mean that nothing qipi recorded is on the
+      clipboard; the full list is `qipi`.
 
 ## 4. Implementation phases
 
@@ -858,8 +915,8 @@ reason: a loss is only undone if the user notices it, and a panel beside the age
 sessions shows the mark leave a prompt as soon as another copy lands, which is the
 moment to open `qipi`. A panel program that reads `oko --follow` already exists, so the
 consumer is concrete. The risk is the one the methodology names, an interface nothing
-reads. The phase is kept small for that reason: it reuses Phase 2's check, keeps no state
-beyond the last line written, and its gate reads the stream as a consumer would.
+reads. The phase is kept small for that reason: it reuses Phase 2's check, keeps only
+what §2.12's loop lists, and its gate reads the stream as a consumer would.
 
 **It is built right after Phase 2**, not held until a panel reads it (decision, recorded:
 owner, 2026-12-10). The dependency runs the other way: the panel's side waits on the
@@ -871,37 +928,48 @@ mark, deleting records (OQ-4), anything in the panel's repository.
 - `src/main.rs`: `--follow` becomes an accepted form; after `resolve` it dispatches to the
   follow command. `src/main.rs:parse`'s table test moves `--follow` from the usage errors
   to the accepted forms, and keeps `--follow` with anything after it as a usage error.
+  `src/main.rs:USAGE`, which `--help` prints, gains the form.
+- `src/clipboard.rs:MacPasteboard`: every call into the pasteboard, the change count that
+  Phase 2 adds included, runs inside `objc2::rc::autoreleasepool`, and the bytes are
+  copied out before the pool drains (§2.12, "Reads do not pile up").
 - `src/follow.rs`, new:
   - the line, built by a pure function from the loaded records with their names and the
     clipboard's bytes;
   - the header;
   - the loop: Phase 2's check, then rebuild, and write if the line differs; the
-    keepalive; the three ends (§2.12).
+    keepalive, with the loop sleeping until the earlier of the next check and the
+    keepalive's deadline; the three ends (§2.12).
 - The mark: the line uses the same byte equality as `src/list.rs:refresh_mark`. The plan
   may move it into one function that both call.
-- `tests/follow.rs`, new: A13 and A14.
+- `tests/follow.rs`, new: A13 to A15. The child's stdout is a pipe the test reads only
+  after `libc::poll` on its descriptor says it is readable, with a timeout, keeping its
+  own line buffer, so that no read blocks past a deadline. The test ends the stream by
+  dropping its end of the pipe. stderr is read after the child exits.
 
 **Predictions**, written before any build.
 
 - **PR9 — the first line is quick and small.** With 1,000 records of 16 KB each, in the
   release profile: loading, marking and building the first line takes under 150 ms. The
-  line is under 16 KB for 50 rows whose paths are at most 80 bytes.
+  line is under 16 KB for 50 rows whose `cwd` and `file` are at most 80 bytes each.
 - **PR10 — a copy reaches the stream within 600 ms.** From `qipi copy` exiting to the
-  line that holds its row: never over 600 ms, and 250 ms on average.
+  line that holds its row: under 600 ms, one check period plus a reload. One copy, so one
+  sample, and no average is predicted.
 - **PR11 — an idle stream writes nothing but keepalives.** Over 60 s with nothing changed:
-  zero JSON lines, 12 blank lines give or take one, and CPU within PR7's bound.
+  zero JSON lines, 12 blank lines give or take one, and under 60 ms of CPU time, which is
+  PR7's 0.1% of one core over 60 s.
 - **PR12 — closing the reader ends the stream.** The process exits 0 within 5.5 s of its
   reader closing the pipe.
 
-**Exit gate.** A12 to A14 pass, A1 to A11 still pass, and PR9 to PR12's measurements are
-recorded.
+**Exit gate.** A12 to A15 pass, A1 to A11 still pass, PR9 to PR12's measurements are
+recorded, and M4 passes.
 
 *A — automated, in `cargo test`, never touching the real clipboard or records:*
 
 - **A12 the line**, unit tests on the pure function:
   - the header's exact form, with the version from `Cargo.toml`;
   - the keys of a row in §2.12's order, and no others;
-  - 60 records give 50 rows, newest first, and `total` 60;
+  - 60 records give 50 rows, newest first, and `total` 60; no records give
+    `{"rows":[],"total":0}`;
   - `on_clipboard` on every record whose text matches, two with the same text included,
     and on none when nothing matches;
   - a `cwd` holding a quote, a backslash, a newline and ESC is escaped and parses back
@@ -920,39 +988,77 @@ recorded.
     arrives in the next 2 s.
   - 11 s with nothing changed: no JSON line, and two blank lines.
   - The test closes its end of the pipe: the process exits 0 within 6 s.
-  - stderr stays empty throughout.
+  - stderr is empty.
 - **A14 the other ends.** `qipi --follow extra` exits 2. With a regular file where the
   records directory should be: exit 1, stdout empty, one line on stderr. With the
-  directory replaced by a regular file mid-stream: one line on stderr, exit 1, and nothing
-  more on stdout after the last snapshot.
+  directory replaced by a regular file mid-stream, removed and then the file created:
+  exit 1 and one line on stderr. Every stdout line after the last snapshot of the
+  fixture records is blank or `{"rows":[],"total":0}`, which a check landing between the
+  removal and the creation writes.
+- **A15 reads do not pile up**, at binary level, ignored because it takes under a
+  minute, and run by the gate with `cargo test --test follow -- --ignored`. One fixture
+  record holds a short text T. Twenty-five times, the test's writer puts T on the
+  pasteboard and waits for a line with T's row marked, then puts a distinct 4 MB text
+  that no record holds, waits for a line with no row marked, and waits 600 ms more. A
+  check that lands between the writer's clear and its set writes that line before the
+  text arrives; the wait lets §2.11's second read take the 4 MB text before the next
+  round writes T, so every round's text is read. The child's resident size, read with
+  `ps -o rss=`, grows by less than 40 MB from after the fifth round to after the
+  twenty-fifth. Kept reads would add 80 MB over those twenty rounds; §2.12 records the
+  measurement this bound rests on.
 
-Also the same `fmt`, `clippy`, release build and `git grep` checks as Phase 2. *No manual
-step*: the stream reads the general pasteboard through Phase 2's check, which M3 already
-exercises there.
+Also the same `fmt`, `clippy`, release build and `git grep` checks as Phase 2.
+
+*M — by hand, run by the owner after installing the release build, on their own clipboard
+and records. No agent session runs it:*
+
+- **M4** — Run `qipi --follow` in a terminal and note its resident size with
+  `ps -o rss=`. Leave it running through an hour or more of ordinary work, with ⌘C in
+  other applications and at least one `qipi copy`. It passes when a line holding the new
+  record's row, marked, arrived after the `qipi copy`; a line with that mark off arrived
+  after a later ⌘C of other text; nothing but the header, snapshots and blank lines was
+  written; and the process was still running at the end. Then quit with Ctrl-C. Record
+  any pasteboard privacy alert and the application it named, and the resident size at
+  the end. That size is a note, not a pass mark: ordinary copies are too small for A15's
+  bound to show.
+
+**Why one manual step (decision, recorded: review, 2026-12-10).** M3 runs the list for a
+few minutes, with one `qipi copy` and no copy from another application, and never runs
+`--follow`. What a stream adds is duration on the general pasteboard: hours of reads,
+after copies made in every application. A15 covers what a worker can check of that, the
+memory those reads would leave behind, on a test pasteboard. Whether an alert appears
+over that duration can only be seen on the owner's clipboard, so M4 is the owner's step
+and never a worker's. It answers OQ-6 for the stream.
 
 *Measurements:* PR9, by an ignored unit test in the release profile as for PR8. PR10, from
-A13's copy. PR11, by an ignored variant of A13 that waits 60 s and counts both kinds of
-line. PR12, from A13's last step.
+A13's copy. PR11, by an ignored variant of A13 that waits 60 s, counts both kinds of
+line, and reads the child's CPU time before and after as PR7's variant of A11 does. It
+runs the debug binary, so the figure is an upper bound for a release build. PR12, from
+A13's last step.
 
 **Close-out.**
 
 - **Rules.**
-  - `rules/follow.md`, new: source `src/follow.rs`, cap 60. It is the stream's contract,
+  - `rules/follow.md`, new: sources `src/follow.rs` and `src/main.rs`, since the form and
+    the ends before the first line are in `main.rs`; cap 60. It is the stream's contract,
     which a consumer is pointed at: header, line, what is left out and why, quietness,
     keepalive, the three ends.
-  - `rules/main.md` gains the form, where it dispatches, and its exit codes. At 35 of 35
-    after Phase 2, its cap becomes 45. It covers the wiring of every command, and the
-    command line gains one; ten lines is that command's form, order and ends, at the
+  - `rules/main.md` gains the form, where it dispatches, and its exit codes. At 34 or 35
+    of 35 after Phase 2, its cap becomes 45. It covers the wiring of every command, and
+    the command line gains one; ten lines is that command's form, order and ends, at the
     density of the other two.
-  - `rules/watch.md` changes only if the stream needed something new from the check.
-    `rules/copy.md`, `rules/targets.md`, `rules/records.md`, `rules/clipboard.md` and both
-    list rules do not change.
+  - `rules/clipboard.md` gains the autorelease pool, within its cap of 40.
+  - `rules/watch.md` changes only if the stream needed something new from the check. The
+    two list rules change only if the plan moves the mark into a shared function, and
+    then only where they cite it. `rules/copy.md`, `rules/targets.md` and
+    `rules/records.md` do not change.
   - Then `spec-lint --write-index`.
 - **README.** A section on reading the records from another program: the command, the
   header and a line, that the text is not in it, and a pointer to `rules/follow.md`.
 - **`CLAUDE.md`:** no change.
-- **This spec.** Outcomes in a dated `## 7. Phase 3 outcomes` note, and Phase 3's `shipped`
-  date. OQ-7 stays open: it is the panel project's question.
+- **This spec.** Outcomes in a dated `## 7. Phase 3 outcomes` note, M4's result, OQ-6
+  answered for the stream from M4, and Phase 3's `shipped` date. OQ-7 stays open: it is
+  the panel project's question.
 - **Commit plan** in the phase's plan: one push.
 
 ## 5. Phase 1 outcomes (2026-12-05)
