@@ -2,5 +2,5 @@
 
 # Specs
 
-- **[copy-and-list](copy_and_list_spec.md)** — `qp-001` · accepted · partial
+- **[copy-and-list](copy_and_list_spec.md)** — `qp-001` · accepted · done
   `qipi copy <file>` puts a prompt on the clipboard, checks and records it; `qipi` lists the records, live, and puts one back; `qipi --follow` streams them to a panel.

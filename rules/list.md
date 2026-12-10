@@ -23,10 +23,10 @@ The selection starts on the newest record; the mark is computed at once. Drawing
 - Any other Ctrl chord, Esc and every other key: nothing.
 
 **The mark.** After every press, `src/list.rs:refresh_mark` reads the clipboard and
-`src/list.rs:apply_mark` marks each record whose text equals it byte for byte; no text
-marks nothing. Those bytes become the bytes last read, which a reload marks against. Put
-back writes the text, reads it back, compares, and reports in the status line; it writes
-no record.
+`src/list.rs:apply_mark` marks each record by `src/list.rs:on_clipboard`, which the stream
+shares: its text equals the bytes, byte for byte; no text marks nothing. Those bytes become
+the bytes last read, which a reload marks against. Put back writes the text, reads it
+back, compares, and reports in the status line; it writes no record.
 
 **The loop** (`src/list.rs:run`, generic over Ratatui's backend). It takes its events
 (`src/list.rs:Events`) and its two clocks (`src/list.rs:Clocks`) as parameters: crossterm

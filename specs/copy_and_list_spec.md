@@ -20,7 +20,7 @@ phases:
     by: null
   - name: "Phase 3 — qipi --follow"
     reviewed: 2026-12-10
-    shipped: null
+    shipped: 2026-12-10
     cut: null
     by: null
 
@@ -553,8 +553,12 @@ application. A15 checks it for the stream.
 
 **What it costs on the general pasteboard.** The stream reads the clipboard's data after
 every change for as long as its reader keeps it running, likely hours where a list is open
-for minutes. §2.11's paragraph on watching applies with that duration (OQ-1, OQ-6), and
-M4 observes it.
+for minutes. §2.11's paragraph on watching applies with that duration (OQ-1, OQ-6)~~, and
+M4 observes it~~.
+
+> **Updated 2026-12-10 (decision, recorded: owner) —** M4 observes a few minutes of the
+> stream, not hours: the owner cut it before running it (Phase 3, M4). Whether an alert
+> appears only after hours of running stays open in OQ-6, watched in normal use.
 
 ## 3. Open questions
 
@@ -591,14 +595,23 @@ M4 observes it.
   documents the property without saying. Phases 2 and 3 read it twice a second for as
   long as a list or a stream is open, and read the data once after each change.
   *(needs-input: observed by the owner at Phase 2 gate M3, on the general clipboard, and
-  over a run of an hour or more at Phase 3 gate M4. No automated gate can observe it: a
+  ~~over a run of an hour or more at Phase 3 gate M4~~ at Phase 3 gate M4, over a few
+  minutes (decision, recorded: owner, 2026-12-10; an alert that appears only after a long
+  run is watched in normal use). No automated gate can observe it: a
   test pasteboard always allows access. Not a blocker unless an alert appears; if one
   does, it joins OQ-1's second half.)*
   **The list's half observed 2026-12-10, at M3: no alert.** On macOS 26.6.2 (25G83), with
   0.2.0 installed and the list open on the general clipboard, reading `changeCount` twice
   a second and the data after the change, no pasteboard privacy alert appeared, while the
-  list sat open or at the `qipi copy` (§6). **The stream's half stays open**: a run of an
-  hour or more, with copies from other applications, at Phase 3's M4.
+  list sat open or at the `qipi copy` (§6). ~~**The stream's half stays open**: a run of an
+  hour or more, with copies from other applications, at Phase 3's M4.~~
+  **The stream's half observed 2026-12-10, at M4 as cut: no alert.** On macOS 26.6.2
+  (25G83), with 0.3.0 installed and `qipi --follow` running on the general clipboard for
+  about a minute, through one `qipi copy` and a ⌘C in another application, no pasteboard
+  privacy alert appeared (§7). **What stays open** is an alert that appears only after a
+  long run. The owner cut M4 from an hour or more to a few minutes before running it
+  (decision, recorded: owner, 2026-12-10), so no run of hours has been observed; it is
+  watched in normal use, and an alert, if one appears, joins OQ-1's second half.
 - **OQ-7** — What would a panel program have to build to show qipi's records from
   `qipi --follow` (§2.12)? *(needs-input: for the panel's own project to decide. Nothing in
   this repository waits on it, and nothing is written there from here.)* The brief below
@@ -1054,22 +1067,35 @@ the debug binary's `qipi --version` prints exactly `qipi 0.3.0`.
 and records. No agent session runs it:*
 
 - **M4** — Run `qipi --follow` in a terminal and note its resident size with
-  `ps -o rss=`. Leave it running through an hour or more of ordinary work, with ⌘C in
-  other applications and at least one `qipi copy`. It passes when a line holding the new
-  record's row, marked, arrived after the `qipi copy`; a line with that mark off arrived
-  after a later ⌘C of other text; nothing but the header, snapshots and blank lines was
-  written; and the process was still running at the end. Then quit with Ctrl-C. Record
-  any pasteboard privacy alert and the application it named, and the resident size at
-  the end. That size is a note, not a pass mark: ordinary copies are too small for A15's
-  bound to show.
+  `ps -o rss=`. ~~Leave it running through an hour or more of ordinary work, with ⌘C in
+  other applications and at least one `qipi copy`.~~ Leave it running for a few minutes,
+  with a ⌘C in another application and at least one `qipi copy`. It passes when a line
+  holding the new record's row, marked, arrived after the `qipi copy`; a line with that
+  mark off arrived after a later ⌘C of other text; nothing but the header, snapshots and
+  blank lines was written; and the process was still running at the end. Then quit with
+  Ctrl-C. Record any pasteboard privacy alert and the application it named, and the
+  resident size at the end. That size is a note, not a pass mark: ordinary copies are too
+  small for A15's bound to show.
+
+  > **Updated 2026-12-10 — M4 cut from an hour or more to a few minutes, before it ran**
+  > (decision, recorded: owner, 2026-12-10). An hour-long manual gate costs too much of
+  > the owner's time, and A15 already covers memory over a long run, on a test
+  > pasteboard. What a short run cannot see is a privacy alert that appears only after
+  > long running: that stays open in OQ-6 and is watched in normal use.
 
 **Why one manual step (decision, recorded: review, 2026-12-10).** M3 runs the list for a
 few minutes, with one `qipi copy` and no copy from another application, and never runs
 `--follow`. What a stream adds is duration on the general pasteboard: hours of reads,
 after copies made in every application. A15 covers what a worker can check of that, the
-memory those reads would leave behind, on a test pasteboard. Whether an alert appears
+memory those reads would leave behind, on a test pasteboard. ~~Whether an alert appears
 over that duration can only be seen on the owner's clipboard, so M4 is the owner's step
-and never a worker's. It answers OQ-6 for the stream.
+and never a worker's. It answers OQ-6 for the stream.~~
+
+> **Updated 2026-12-10 (decision, recorded: owner) —** M4 runs for a few minutes, not over
+> that duration. Whether an alert appears for the stream at all can only be seen on the
+> owner's clipboard, so M4 is still the owner's step and never a worker's, and it answers
+> OQ-6 for the stream over a short run. An alert that appears only after hours of reads
+> stays open in OQ-6, watched in normal use.
 
 *Measurements:* PR9, by an ignored unit test in the release profile as for PR8. PR10, from
 A13's copy. PR11, by an ignored variant of A13 that waits 60 s, counts both kinds of
@@ -1247,3 +1273,119 @@ passes clippy and passes `cargo test` on its own.
 - `src/copy.rs` changed by one line of test code: its test helper takes the record out
   of `src/records.rs:Named`, now that a loaded record carries its file name. The copy
   flow is unchanged, and so is `rules/copy.md`.
+
+## 7. Phase 3 outcomes (2026-12-10)
+
+Appended at close-out. The sections above stay as reviewed, except the owner's dated
+changes to M4 and OQ-6, struck through beside their replacements. Built on branch
+`qp-001-p3`.
+
+**Predictions**
+
+- **PR9 — held.** Predicted: under 150 ms to load, mark and build the first line, and a
+  line under 16 KB. Measured with 1,000 records of 16,384 bytes whose `cwd` and `file` are
+  80 bytes each, five runs in the release profile: 100.93, 27.00, 18.25, 18.15 and
+  18.53 ms. The line was 13,972 bytes for 50 rows.
+- **PR10 — held.** Predicted: under 600 ms. Measured in A13, from `qipi copy` exiting to
+  the line holding its row: 494.6 ms, one sample.
+- **PR11 — held.** Predicted: over 60 idle seconds, no JSON line, 12 blank lines give or
+  take one, and under 60 ms of CPU.
+  - Lines: 0 JSON lines and 12 blank lines.
+  - CPU: 20.22 ms, read with `proc_pid_rusage` as for PR7. `ps -o time=` read 0:00.01
+    before and 0:00.03 after, which agrees.
+  - The child was the debug binary, so the figure is an upper bound for a release build.
+- **PR12 — held.** Predicted: exit 0 within 5.5 s of the reader closing the pipe.
+  Measured in A13: 2,014.9 ms. The sample is not the worst case. A13 closes the pipe
+  about 3 s before the next keepalive is due, and that write is what notices the reader
+  has gone. The worst case is close to 5 s.
+- **Re-runs** on the Phase 3 code, all still within their predictions:
+  - PR5: 85.5, 14.7, 13.6, 13.9 and 14.1 ms, under its 200 ms;
+  - PR7: 4.4 µs per unchanged check on average, under 100 µs. An idle list used
+    11.60 ms of CPU in 30 s, under 30 ms; `ps -o time=` read 0:00.02 before and 0:00.03
+    after;
+  - PR8: a reload with the mark and one draw took 23.95, 22.67, 36.78, 25.28 and
+    18.80 ms, under 150 ms. The mark and one draw alone took 0.73, 0.74, 0.76, 0.69 and
+    0.74 ms, under 5 ms.
+
+**Gates**
+
+- **A12 to A14 pass, and A1 to A11 still pass**, in `cargo test`: 58 unit tests and 21
+  binary-level tests (14 in `tests/copy.rs`, 2 in `tests/list.rs`, 5 in
+  `tests/follow.rs`).
+  - A12 is eight tests of the header and the line in `src/follow.rs`.
+  - A13 is one test that runs every step in order.
+  - A14 is four tests: the three ends the spec names, and a refusal (below).
+- **A15 passes.** The child's resident size was 25,120 KB after round 5 and 25,248 KB
+  after round 25: a growth of 128 KB, against a bound of 40 MB. In every round, both
+  lines arrived within 2 s.
+- **A16 still passes.** 30,480 KB after round 5 and 30,560 KB after round 25: a growth of
+  80 KB, against a bound of 40 MB.
+- **The other checks pass:**
+  - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`;
+  - `cargo build --release --locked`, with `Cargo.lock` moved to 0.3.0 in the same commit
+    as `Cargo.toml`;
+  - `generalPasteboard` occurs exactly once in `src/`, and none of the three names
+    occurs in `tests/`;
+  - the debug binary's `qipi --version` printed exactly `qipi 0.3.0`, and `--help` shows
+    the new form;
+  - `publish = false` is still set.
+- **M4 passed, as cut**, run by the owner on 2026-12-10. 0.3.0 was installed from the
+  branch with `cargo install --locked --path .`, and `qipi --version` printed
+  `qipi 0.3.0`.
+  - `qipi --follow` ran piped through `tee` into a log outside the repository, from
+    10:40:53 UTC. There was one `qipi copy` at 10:41:06 UTC, then a ⌘C of a word in
+    another application.
+  - The log held one header, `{"qipi":"0.3.0","schema":1}`, four snapshots and eight
+    blank lines, and nothing else. Every non-blank line parsed. Each snapshot had 50
+    rows. In order:
+    1. total 75, the newest row marked: the clipboard held that record's bytes at the
+       start;
+    2. total 75, no row marked, after a ⌘C before the copy;
+    3. total 76, the new record first and marked, and 2 rows marked, because an older
+       record holds the same bytes;
+    4. total 76, no row marked, after the ⌘C.
+  - The process was still running at 10:41:47 UTC, and was then quit with Ctrl-C.
+  - Resident size: 17,024 KB at 10 s and 17,888 KB at 36 s. This is a note, not a pass
+    mark.
+  - No pasteboard privacy alert appeared, on macOS 26.6.2 (25G83) (OQ-6).
+- **M4 was cut before it ran** (decision, recorded: owner, 2026-12-10).
+  - The spec asked for an hour or more. The owner cut it to a few minutes, because an
+    hour-long manual gate costs too much of the owner's time, and A15 already covers
+    memory over a long run on a test pasteboard.
+  - What the short run cannot see, an alert that appears only after long running, stays
+    open in OQ-6 and is watched in normal use.
+  - The old wording is struck through beside the new under M4, in "Why one manual step"
+    and in OQ-6. §2.12's design text about hours of running is unchanged.
+
+**The build is two commits**, as the plan named, and the close-out is a third.
+- The first is the feature, with A12 and PR9.
+- The second is the binary-level tests, A13 to A15 and PR11, with the harness they share
+  with `tests/list.rs`.
+
+The split keeps the feature whole in one commit, and the test-only change to
+`tests/list.rs` beside the tests that need it. Each builds, passes clippy and passes
+`cargo test` on its own.
+
+**Behaviour the spec does not spell out**, as built:
+
+- **A failed write to stdout other than a broken pipe** ends the stream as end 2 does:
+  one line on stderr, "cannot write the stream: …", and exit 1 (`src/follow.rs:send`). A
+  broken pipe is end 1, exit 0. A unit test covers both.
+- **The mark's byte equality is one function**, `src/list.rs:on_clipboard`, called by the
+  list and by the line. That is the option Phase 3's scope left to the plan.
+- **`src/records.rs:COPIED_AT` became `pub(crate)`**, so that a row formats `copied_at`
+  as `qipi copy` writes it. That is the only change to `src/records.rs`, and
+  `rules/records.md` is unchanged.
+- **The first check after the opening is due 500 ms after the first snapshot is
+  written**, not 500 ms after the opening check ran.
+- **The test helpers moved:**
+  - `World::copy` moved from `tests/list.rs` to `tests/common/mod.rs`.
+  - The resident-size and CPU-time readers there became free functions, which the
+    pseudo-terminal harness and `tests/follow.rs` share.
+  - `tests/common/mod.rs` gained the stream harness, `stream::Stream`.
+- **A14 has a fourth case** beyond the spec's three: the debug binary with both test
+  variables removed ends before the first line, with exit 1, stdout empty and one line on
+  stderr naming a variable.
+- **Counts:** 58 unit tests, plus 4 ignored measurements (PR5, PR7, PR8, PR9). 21
+  binary-level tests, plus 4 ignored ones: A15 and PR11 in `tests/follow.rs`, and A16 and
+  PR7's idle run in `tests/list.rs`.

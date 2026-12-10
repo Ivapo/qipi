@@ -6,12 +6,14 @@
   the clipboard interface, the NSPasteboard form of it, how the general pasteboard is guarded, and the in-memory form tests use
 - **[copy](copy.md)** — generated 2026-12-05 · 1 source · 40/40 lines
   the qipi copy flow: what a file must be, the order of write, check and record, and the exit code and message for each outcome
+- **[follow](follow.md)** — generated 2026-12-10 · 2 sources · 60/60 lines
+  the stream's contract for a consumer: the probe and the version it starts at, the form, the header, the line and its rows, what a line leaves out, quietness, the keepalive and the three ends
 - **[list-draw](list-draw.md)** — generated 2026-12-10 · 1 source · 39/40 lines
   how the list is drawn: rows, footer, preview, the placeholders for control characters, and local time
 - **[list](list.md)** — generated 2026-12-10 · 1 source · 50/50 lines
   the list's state, keys, mark, put-back, the live loop and the reload that keeps the selection
-- **[main](main.md)** — generated 2026-12-10 · 1 source · 35/35 lines
-  the command line (accepted forms, usage errors, help and version), the order of parsing, resolving and dispatch, exit codes, and the list's terminal handling
+- **[main](main.md)** — generated 2026-12-10 · 1 source · 44/45 lines
+  the command line (accepted forms, usage errors, help and version), the order of parsing, resolving and dispatch, exit codes, the list's terminal handling, and the stream's ends before its first line
 - **[records](records.md)** — generated 2026-12-10 · 1 source · 40/40 lines
   the record file format and name, how a record is written (modes, temporary name, the debug-kind guard), and how records are loaded, skipped and ordered
 - **[targets](targets.md)** — generated 2026-12-05 · 1 source · 38/40 lines
