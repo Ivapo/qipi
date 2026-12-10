@@ -415,6 +415,20 @@ replacement of the clipboard's contents, each ⌘C in any application, is follow
 and OQ-1 apply at that frequency. Whether reading `changeCount` alone counts as access,
 the SDK header does not say (OQ-6).
 
+**Reads do not pile up (decision, recorded: owner, 2026-12-10, after Phase 3's review).**
+`dataForType:` returns an object that is released only when an autorelease pool drains,
+and a command-line process has no pool unless it makes one. Measured in Phase 3's review
+on test pasteboards, with the calls qipi makes: a reader without a pool kept every text it
+read, 37 reads of 1 MB adding 47 MB of resident memory and 16 reads of 4 MB adding 78 MB;
+with each read inside a pool, the same runs grew by 10 and 14 MB from the start, and 438
+reads of 1 MB by 10 MB. Reading the change count alone grew nothing, with or without a
+pool. A list left open, reading after every ⌘C, would keep a copy of everything copied in
+any application until it quits, and the stream (§2.12) for as long as it runs. So every
+call into the pasteboard in `src/clipboard.rs:MacPasteboard`, the change count included,
+runs inside `objc2::rc::autoreleasepool`, and the bytes read are copied out before the
+pool drains. It is in the clipboard rather than in either loop, so the list and the
+stream both get it.
+
 **The check is its own module**, `src/watch.rs`, because `qipi --follow` (§2.12) uses the
 same one. It knows nothing of the terminal, the list or "today": it takes the clipboard
 and the records directory's path, and everything above that is not the caller's is its
@@ -445,12 +459,13 @@ named pasteboard and a temporary `QIPI_HOME`, and an installed qipi refuses both
 variables. It needs no terminal, never touches one, and never reads stdin.
 
 `qipi --version` is the probe a consumer runs first. It already answers before `resolve`
-(§5), so it needs no setup and touches nothing. It shows that qipi is present, not that
-it has the stream: every build answers it, and the version is not raised for Phase 3. A
-qipi built before Phase 3 answers `--follow` with its usage on stderr and exit 2, and
-writes nothing to stdout: unlike an oko predating its stream, it never takes over a
-terminal. So exit 2 with nothing on stdout is how a consumer learns this qipi has no
-stream.
+(§5), so it needs no setup and touches nothing. It prints `qipi <version>`, and the
+version says whether the stream is there (decision, recorded: owner, 2026-12-10): Phase 1
+shipped as 0.1.0, Phase 2 ships as 0.2.0 and Phase 3 as 0.3.0, so a version below 0.3.0
+has no stream. The fallback stays: a qipi built before Phase 3 answers `--follow` with
+its usage on stderr and exit 2, and writes nothing to stdout; unlike an oko predating its
+stream, it never takes over a terminal. So exit 2 with nothing on stdout also tells a
+consumer this qipi has no stream, whatever its version says.
 
 **The header**, once and first: `{"qipi":"<crate version>","schema":1}`. It is written
 only after the targets resolve and the first load succeeds, with the first snapshot right
@@ -532,16 +547,9 @@ else. stderr carries nothing until the stream ends, and then at most one line:
 3. A failure before the first line, such as a refusal (§2.9), a pasteboard that will not
    open, or unreadable records: one line on stderr, exit 1, and stdout stays empty.
 
-**Reads do not pile up (decision, recorded: review, 2026-12-10).** `dataForType:` returns
-an object that is released only when an autorelease pool drains, and a command-line
-process has no pool unless it makes one. Measured in review on test pasteboards, with the
-calls qipi makes: a reader without a pool kept every text it read, 37 reads of 1 MB
-adding 47 MB of resident memory and 16 reads of 4 MB adding 78 MB; with each read inside a
-pool, the same runs grew by 10 and 14 MB from the start, and 438 reads of 1 MB by 10 MB. A stream running for hours would keep, in its
-memory, a copy of everything copied in any application. So every call into the
-pasteboard in `src/clipboard.rs:MacPasteboard` runs inside `objc2::rc::autoreleasepool`,
-and the bytes are copied out before the pool drains. That is in the clipboard rather
-than in the stream's loop, so the list gets it too.
+**Reads do not pile up** (§2.11). A stream that runs for hours is where it matters most:
+without the pool it would keep, in its memory, a copy of everything copied in any
+application. A15 checks it for the stream.
 
 **What it costs on the general pasteboard.** The stream reads the clipboard's data after
 every change for as long as its reader keeps it running, likely hours where a list is open
@@ -595,9 +603,13 @@ M4 observes it.
      `qipi copy`. `qipi --follow` reports them, newest first, and which of them is on the
      clipboard now. It is show-only: no prompt text, no session id, and nothing that puts
      a prompt back.
-  2. **A probe.** Run `qipi --version` once, with a short timeout. Absent or failing means
-     the panel shows nothing and reports no error. Success shows that qipi is installed,
-     not that it has the stream: an older qipi answers too, with the same version.
+  2. **A probe.** Run `qipi --version` once, with a short timeout, and read its stdout:
+     `qipi X.Y.Z`. Absent, failing, or any other output means the panel shows nothing and
+     reports no error. The stream exists from 0.3.0, comparing major, minor and patch as
+     numbers, not as text: an older qipi answers with an older version, and the panel
+     shows nothing for it either, without starting the stream. A build that reports 0.3.0
+     or later and still answers `--follow` with exit 2 and nothing on stdout is handled by
+     item 4, as having no stream.
   3. **A child.** Spawn `qipi --follow` with stdin null and stdout and stderr piped, from
      an environment without `QIPI_PASTEBOARD` and `QIPI_HOME`, and with `HOME` set to an
      absolute path. The qipi on `PATH` must be an installed release build: a release build
@@ -754,9 +766,10 @@ takes the mark off a row as soon as another copy replaces it, without a key pres
 Without it, a list open in a tab shows a mark that may be minutes old, and that is the
 signal the user goes by to decide what to put back.
 
-**Scope.** §2.11, and nothing else. Not in it: the unpasted mark, `qipi --follow`
-(Phase 3), deleting records (OQ-4). Phase 1's behaviour is unchanged except where §2.11
-says otherwise.
+**Scope.** §2.11, and §2.12's sentence on versions for 0.2.0; nothing else. Not in it:
+the unpasted mark, `qipi --follow` (Phase 3), deleting records (OQ-4). Phase 1's
+behaviour is unchanged except where §2.11 says otherwise, and `--version` prints the new
+version.
 
 - `src/clipboard.rs`: `src/clipboard.rs:Clipboard` gains the change count.
   `src/clipboard.rs:MacPasteboard` returns `changeCount`, through the pasteboard it already
@@ -764,7 +777,11 @@ says otherwise.
   `src/clipboard.rs:MemClipboard` raises its count on each write; it can be given bytes as
   another program's copy would give them, and be cleared without data as a copy is
   between its two calls; and it counts its data reads and its change-count reads, for A9
-  and A10.
+  and A10. Every call into the pasteboard in `src/clipboard.rs:MacPasteboard`, the change
+  count included, runs inside `objc2::rc::autoreleasepool`, and the bytes read are copied
+  out before the pool drains (§2.11, "Reads do not pile up").
+- `Cargo.toml`: `version = "0.2.0"` (decision, recorded: owner, 2026-12-10; §2.12), with
+  the package's entry in `Cargo.lock`.
 - `src/watch.rs`, new: the check (§2.11). It starts with nothing seen and keeps the last
   count and directory state seen. One call reads both and stores them. It reads the data
   when the count changed, and once more at the next call when the first read after a
@@ -789,7 +806,7 @@ says otherwise.
   list would draw at the size of whatever terminal ran `cargo test`. The pseudo-terminal
   is given a size, because one of 0×0 gets nothing drawn. A thread reads the master side
   throughout, because a first draw is larger than the pseudo-terminal's buffer and the
-  child would block writing it.
+  child would block writing it. A11 and A16 go in `tests/list.rs`, on the same harness.
 
 **Predictions**, written before any build. Each is recorded as held or not at close-out.
 
@@ -809,8 +826,8 @@ says otherwise.
   with the mark and one draw, under 150 ms. A clipboard change alone, which is the mark
   over 1,000 records and one draw, under 5 ms.
 
-**Exit gate.** A9 to A11 pass, Phase 1's A1 to A8 still pass, PR6 to PR8's measurements
-are recorded, and M3 passes.
+**Exit gate.** A9 to A11 and A16 pass, Phase 1's A1 to A8 still pass, PR6 to PR8's
+measurements are recorded, and M3 passes.
 
 *A — automated, in `cargo test`, never touching the real clipboard or records:*
 
@@ -855,10 +872,24 @@ are recorded, and M3 passes.
   PR6. Then `q` exits 0, and the output after the last draw leaves the alternate screen.
   (It does not end there: the terminal, dropped after `ratatui::restore`, shows the
   cursor last.)
+- **A16 the list's reads do not pile up**, on A11's pseudo-terminal, with the test
+  variables. It is ignored because it takes under a minute, and the gate runs it with the
+  other ignored tests of that file, `cargo test --test list -- --ignored`. One fixture
+  record holds a short text T, and the pasteboard does not hold T when the list opens.
+  Twenty-five times, the test's writer puts T on the named pasteboard, and within 2 s the
+  output after that write holds `●`, the mark landing on T's row; a round where it does
+  not fails the test. Then it puts a distinct 4 MB
+  text that no record holds and waits 1.1 s: the first check falls within 500 ms of the
+  write, and if it lands between the writer's clear and its set, §2.11's second read
+  takes the text at the next check, so every round's text is read. The child's resident
+  size, read with `ps -o rss=`, grows by less than 40 MB from after the fifth round to
+  after the twenty-fifth. Kept reads would add 80 MB over those twenty rounds; §2.11
+  records the measurement this bound rests on.
 
 Also, as for Phase 1: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
 and `cargo build --release` pass, and the `git grep --untracked` check finds
-`generalPasteboard` exactly once in `src/` and none of the three names in `tests/`.
+`generalPasteboard` exactly once in `src/` and none of the three names in `tests/`. The
+debug binary's `qipi --version` prints exactly `qipi 0.2.0`.
 
 *M — by hand, run by the owner after installing the release build, on their own clipboard
 and records. No agent session runs it:*
@@ -885,7 +916,10 @@ figure is an upper bound for a release build.
 **Close-out.**
 
 - **Rules.**
-  - `rules/clipboard.md` gains the change count, within its cap of 40 (34 now).
+  - `rules/clipboard.md` gains the change count, the autorelease pool and what
+    `MemClipboard` can now do, within its cap of 40 (34 now), condensing what it says
+    already where it must. If it still does not fit, the cap becomes 45 and the close-out
+    commit says why.
   - `rules/records.md` gains the file name a loaded record carries, within its cap of 40
     (39 now).
   - `rules/watch.md`, new: source `src/watch.rs`, cap 30.
@@ -929,9 +963,9 @@ mark, deleting records (OQ-4), anything in the panel's repository.
   follow command. `src/main.rs:parse`'s table test moves `--follow` from the usage errors
   to the accepted forms, and keeps `--follow` with anything after it as a usage error.
   `src/main.rs:USAGE`, which `--help` prints, gains the form.
-- `src/clipboard.rs:MacPasteboard`: every call into the pasteboard, the change count that
-  Phase 2 adds included, runs inside `objc2::rc::autoreleasepool`, and the bytes are
-  copied out before the pool drains (§2.12, "Reads do not pile up").
+- `Cargo.toml`: `version = "0.3.0"` (decision, recorded: owner, 2026-12-10; §2.12), with
+  the package's entry in `Cargo.lock`. The pool around the pasteboard's calls is Phase 2's
+  (§2.11); this phase relies on it and does not touch `src/clipboard.rs`.
 - `src/follow.rs`, new:
   - the line, built by a pure function from the loaded records with their names and the
     clipboard's bytes;
@@ -960,8 +994,8 @@ mark, deleting records (OQ-4), anything in the panel's repository.
 - **PR12 — closing the reader ends the stream.** The process exits 0 within 5.5 s of its
   reader closing the pipe.
 
-**Exit gate.** A12 to A15 pass, A1 to A11 still pass, PR9 to PR12's measurements are
-recorded, and M4 passes.
+**Exit gate.** A12 to A15 pass, A1 to A11 and A16 still pass, PR9 to PR12's
+measurements are recorded, and M4 passes.
 
 *A — automated, in `cargo test`, never touching the real clipboard or records:*
 
@@ -1004,10 +1038,12 @@ recorded, and M4 passes.
   text arrives; the wait lets §2.11's second read take the 4 MB text before the next
   round writes T, so every round's text is read. The child's resident size, read with
   `ps -o rss=`, grows by less than 40 MB from after the fifth round to after the
-  twenty-fifth. Kept reads would add 80 MB over those twenty rounds; §2.12 records the
+  twenty-fifth. Kept reads would add 80 MB over those twenty rounds; §2.11 records the
   measurement this bound rests on.
 
-Also the same `fmt`, `clippy`, release build and `git grep` checks as Phase 2.
+Also the same `fmt`, `clippy` and `git grep` checks as Phase 2; the release build runs as
+`cargo build --release --locked`, so a `Cargo.lock` left at the old version fails it; and
+the debug binary's `qipi --version` prints exactly `qipi 0.3.0`.
 
 *M — by hand, run by the owner after installing the release build, on their own clipboard
 and records. No agent session runs it:*
@@ -1041,20 +1077,20 @@ A13's last step.
 - **Rules.**
   - `rules/follow.md`, new: sources `src/follow.rs` and `src/main.rs`, since the form and
     the ends before the first line are in `main.rs`; cap 60. It is the stream's contract,
-    which a consumer is pointed at: header, line, what is left out and why, quietness,
-    keepalive, the three ends.
+    which a consumer is pointed at: the probe and the version the stream starts at,
+    header, line, what is left out and why, quietness, keepalive, the three ends.
   - `rules/main.md` gains the form, where it dispatches, and its exit codes. At 34 or 35
     of 35 after Phase 2, its cap becomes 45. It covers the wiring of every command, and
     the command line gains one; ten lines is that command's form, order and ends, at the
     density of the other two.
-  - `rules/clipboard.md` gains the autorelease pool, within its cap of 40.
   - `rules/watch.md` changes only if the stream needed something new from the check. The
     two list rules change only if the plan moves the mark into a shared function, and
-    then only where they cite it. `rules/copy.md`, `rules/targets.md` and
-    `rules/records.md` do not change.
+    then only where they cite it. `rules/copy.md`, `rules/targets.md`, `rules/records.md`
+    and `rules/clipboard.md` do not change.
   - Then `spec-lint --write-index`.
-- **README.** A section on reading the records from another program: the command, the
-  header and a line, that the text is not in it, and a pointer to `rules/follow.md`.
+- **README.** A section on reading the records from another program: the probe and that
+  the stream exists from 0.3.0, the command, the header and a line, that the text is not
+  in it, and a pointer to `rules/follow.md`.
 - **`CLAUDE.md`:** no change.
 - **This spec.** Outcomes in a dated `## 7. Phase 3 outcomes` note, M4's result, OQ-6
   answered for the stream from M4, and Phase 3's `shipped` date. OQ-7 stays open: it is
