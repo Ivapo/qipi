@@ -6,6 +6,7 @@ mod copy;
 mod list;
 mod records;
 mod targets;
+mod watch;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -14,8 +15,9 @@ use std::io::{self, IsTerminal};
 use time::OffsetDateTime;
 
 use crate::clipboard::MacPasteboard;
-use crate::list::{Clock, List};
+use crate::list::{Clock, List, SystemClocks, TerminalEvents};
 use crate::targets::{BuildKind, Targets};
+use crate::watch::Watch;
 
 const USAGE: &str = "\
 usage: qipi               list what was copied; Enter puts one back on the clipboard
@@ -126,6 +128,11 @@ fn list_command(targets: &Targets) -> i32 {
         Ok(clipboard) => clipboard,
         Err(code) => return code,
     };
+    // The opening load and mark are the check's first call: it reads the change count and
+    // the directory's state before the data and the records, so nothing lands unseen
+    // between opening and watching (qp-001 §2.11).
+    let mut watch = Watch::new(&targets.records_dir);
+    let first = watch.check(&clipboard);
     let loaded = match records::load(&targets.records_dir) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -140,11 +147,19 @@ fn list_command(targets: &Targets) -> i32 {
         now: OffsetDateTime::now_utc(),
         to_local: list::system_local,
     };
-    let mut list = List::new(loaded, clock, &clipboard);
+    let mut list = List::new(loaded, clock, first.clipboard.bytes());
 
     // `init` installs a panic hook that restores the terminal before the panic prints.
     let mut terminal = ratatui::init();
-    let result = list::run(&mut terminal, &mut list, &clipboard);
+    let result = list::run(
+        &mut terminal,
+        &mut list,
+        &clipboard,
+        &mut watch,
+        &targets.records_dir,
+        &TerminalEvents,
+        &SystemClocks,
+    );
     ratatui::restore();
     match result {
         Ok(()) => 0,

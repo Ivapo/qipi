@@ -1,28 +1,33 @@
 //! The list: records newest first, the mark, Enter to put one back, the preview
-//! (qp-001 §2.8).
+//! (qp-001 §2.8). It is live: it runs the check of §2.11 every 500 ms and redraws when the
+//! clipboard or the records changed.
 
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Cell, HighlightSpacing, Paragraph, Row, Table, TableState};
-use ratatui::{DefaultTerminal, Frame};
+use ratatui::{Frame, Terminal};
 use time::{OffsetDateTime, UtcOffset};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::clipboard::Clipboard;
-use crate::records::{Loaded, Record};
+use crate::records::{self, Loaded, Named, Record};
+use crate::watch::{self, Changes, Watch};
 
 const MARK: &str = "● on clipboard";
 const KEYS_LIST: &str = " enter copy again    ↑↓ jk move    p preview    q quit";
 const KEYS_PREVIEW: &str = " enter copy again    ↑↓ jk scroll    p close    q quit";
 const EMPTY: &str = " No records yet. `qipi copy <file>` makes one.";
 
-/// The time the list was opened, and how to turn an instant into local time. `main` passes
-/// the system's local time; tests pass UTC.
+/// The wall-clock time last taken, and how to turn an instant into local time. `main`
+/// passes the system's local time; tests pass UTC. The time is taken again at each check,
+/// so "today" moves past midnight.
 pub struct Clock {
     pub now: OffsetDateTime,
     pub to_local: fn(OffsetDateTime) -> OffsetDateTime,
@@ -48,6 +53,8 @@ pub fn system_local(instant: OffsetDateTime) -> OffsetDateTime {
 }
 
 struct Entry {
+    /// The record's file name: its identity, which the selection follows.
+    name: String,
     record: Record,
     marked: bool,
 }
@@ -69,43 +76,160 @@ pub struct List {
     /// bound.
     view: (u16, u16),
     status: Option<String>,
+    /// Why the last reload failed, until one succeeds.
+    reload_error: Option<String>,
     clock: Clock,
+    /// The clipboard's data as last read, `None` for no text. A reload marks against it.
+    last: Option<Vec<u8>>,
+    /// How many times the list was drawn, for the loop's tests.
+    #[cfg(test)]
+    draws: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+fn entries(records: Vec<Named>) -> Vec<Entry> {
+    records
+        .into_iter()
+        .map(|Named { name, record }| Entry {
+            name,
+            record,
+            marked: false,
+        })
+        .collect()
 }
 
 impl List {
-    /// The selection starts on the newest record; the mark is computed at once.
-    pub fn new(loaded: Loaded, clock: Clock, clipboard: &dyn Clipboard) -> Self {
+    /// The selection starts on the newest record; the mark is computed at once against
+    /// `clipboard`, the bytes the first check read (`None` for no text).
+    pub fn new(loaded: Loaded, clock: Clock, clipboard: Option<&[u8]>) -> Self {
         let mut table = TableState::default();
         if !loaded.records.is_empty() {
             table.select(Some(0));
         }
         let mut list = List {
-            entries: loaded
-                .records
-                .into_iter()
-                .map(|record| Entry {
-                    record,
-                    marked: false,
-                })
-                .collect(),
+            entries: entries(loaded.records),
             skipped: loaded.skipped,
             table,
             preview: false,
             scroll: 0,
             view: (0, 0),
             status: None,
+            reload_error: None,
             clock,
+            last: None,
+            #[cfg(test)]
+            draws: Default::default(),
         };
-        list.refresh_mark(clipboard);
+        list.apply_mark(clipboard);
         list
     }
 
-    /// Marks every record whose text equals the clipboard's plain-text data, byte for byte.
+    /// Reads the clipboard and marks every record whose text equals its plain-text data,
+    /// byte for byte. The bytes read become the bytes last read.
     pub fn refresh_mark(&mut self, clipboard: &dyn Clipboard) {
         let now = clipboard.read();
+        self.apply_mark(now.as_deref());
+    }
+
+    /// Marks against given bytes, `None` meaning no text, and keeps them as the bytes last
+    /// read. True when any row's mark changed.
+    pub fn apply_mark(&mut self, bytes: Option<&[u8]>) -> bool {
+        self.last = bytes.map(<[u8]>::to_vec);
+        self.mark()
+    }
+
+    fn mark(&mut self) -> bool {
+        let mut changed = false;
         for entry in &mut self.entries {
-            entry.marked = now.as_deref() == Some(entry.record.text.as_bytes());
+            let marked = self.last.as_deref() == Some(entry.record.text.as_bytes());
+            changed |= marked != entry.marked;
+            entry.marked = marked;
         }
+        changed
+    }
+
+    /// Replaces the rows with a fresh load, marked against the bytes last read. The
+    /// selection stays on its record wherever it now sits, and an open preview stays on it
+    /// at the same scroll. If the record is gone, the selection takes the row now at its
+    /// position, or the last row, and the preview starts from the top; with no rows left
+    /// it closes. A list that had no rows selects the newest. A failed reload keeps the
+    /// rows and says so in the status line until one succeeds. True when there is
+    /// something new to draw: other names, another order or another count of skipped
+    /// files, or the failure message appearing, changing or going.
+    pub fn reload(&mut self, loaded: io::Result<Loaded>) -> bool {
+        let loaded = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                let message = format!(" the records could not be reloaded: {error}");
+                let changed = self.reload_error.as_deref() != Some(message.as_str());
+                self.reload_error = Some(message);
+                return changed;
+            }
+        };
+        let cleared = self.reload_error.take().is_some();
+        let same = loaded.skipped == self.skipped
+            && loaded.records.len() == self.entries.len()
+            && loaded
+                .records
+                .iter()
+                .zip(&self.entries)
+                .all(|(new, old)| new.name == old.name);
+        let selected_name = self
+            .table
+            .selected()
+            .and_then(|i| self.entries.get(i))
+            .map(|entry| entry.name.clone());
+        let selected_index = self.table.selected();
+
+        self.entries = entries(loaded.records);
+        self.skipped = loaded.skipped;
+        self.mark();
+
+        if self.entries.is_empty() {
+            self.table.select(None);
+            self.preview = false;
+            self.scroll = 0;
+        } else if let (Some(name), Some(index)) = (selected_name, selected_index) {
+            match self.entries.iter().position(|entry| entry.name == name) {
+                Some(position) => self.table.select(Some(position)),
+                None => {
+                    self.table.select(Some(index.min(self.entries.len() - 1)));
+                    self.scroll = 0;
+                }
+            }
+        } else {
+            self.table.select(Some(0));
+        }
+        !same || cleared
+    }
+
+    /// Takes the wall-clock time again. True when the local date changed, which changes
+    /// which rows show a time and which a date.
+    pub fn set_now(&mut self, now: OffsetDateTime) -> bool {
+        let to_local = self.clock.to_local;
+        let before = to_local(self.clock.now).date();
+        self.clock.now = now;
+        to_local(now).date() != before
+    }
+
+    /// Applies one check's findings (§2.11): the date, then the clipboard, then the
+    /// records, which `reload` loads only when the directory's state changed. The first
+    /// read after the count moved always draws; a second read draws only when the mark it
+    /// computes differs. True when the list must be drawn.
+    pub fn apply(
+        &mut self,
+        changes: &Changes,
+        reload: impl FnOnce() -> io::Result<Loaded>,
+        now: OffsetDateTime,
+    ) -> bool {
+        let mut draw = self.set_now(now);
+        if changes.clipboard.was_read() {
+            let changed = self.apply_mark(changes.clipboard.bytes());
+            draw |= changed || !changes.second_read;
+        }
+        if changes.records {
+            draw |= self.reload(reload());
+        }
+        draw
     }
 
     fn selected(&self) -> Option<&Record> {
@@ -231,6 +355,8 @@ impl List {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
+        #[cfg(test)]
+        self.draws.set(self.draws.get() + 1);
         let [body, status, keys] = Layout::vertical([
             Constraint::Fill(1),
             Constraint::Length(1),
@@ -248,6 +374,9 @@ impl List {
 
         let mut notes = Vec::new();
         if let Some(message) = &self.status {
+            notes.push(message.clone());
+        }
+        if let Some(message) = &self.reload_error {
             notes.push(message.clone());
         }
         if self.skipped > 0 {
@@ -334,19 +463,88 @@ impl List {
     }
 }
 
-/// Draws and reads keys until q or Ctrl-C. The terminal is set up and restored by the
-/// caller.
-pub fn run(
-    terminal: &mut DefaultTerminal,
+/// Where the loop's events come from: the terminal in `main`, a script in tests.
+pub trait Events {
+    /// True when an event is ready, waiting at most `timeout`.
+    fn poll(&self, timeout: Duration) -> io::Result<bool>;
+    fn read(&self) -> io::Result<Event>;
+}
+
+/// The loop's two clocks: a monotonic one times the period, so a wall-clock step cannot
+/// stretch it, and the wall clock says what "today" is.
+pub trait Clocks {
+    fn monotonic(&self) -> Instant;
+    fn wall(&self) -> OffsetDateTime;
+}
+
+/// crossterm's events from the terminal.
+pub struct TerminalEvents;
+
+impl Events for TerminalEvents {
+    fn poll(&self, timeout: Duration) -> io::Result<bool> {
+        event::poll(timeout)
+    }
+
+    fn read(&self) -> io::Result<Event> {
+        event::read()
+    }
+}
+
+/// The system's clocks.
+pub struct SystemClocks;
+
+impl Clocks for SystemClocks {
+    fn monotonic(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wall(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
+    }
+}
+
+/// Draws, then waits for an event for at most the time left until the next check, and
+/// runs the check when it falls due, 500 ms after the last one whatever arrived in
+/// between. It draws after every event, and after a check only when the check changed
+/// something. Returns on q or Ctrl-C. The terminal is set up and restored by the caller,
+/// which also ran the first check, just before building the list.
+pub fn run<B: Backend>(
+    terminal: &mut Terminal<B>,
     list: &mut List,
     clipboard: &dyn Clipboard,
-) -> io::Result<()> {
+    watch: &mut Watch,
+    records_dir: &Path,
+    events: &dyn Events,
+    clocks: &dyn Clocks,
+) -> io::Result<()>
+where
+    B::Error: Send + Sync + 'static,
+{
+    let mut draw = |list: &mut List| {
+        terminal
+            .draw(|frame| list.draw(frame))
+            .map(|_| ())
+            .map_err(io::Error::other)
+    };
+    let mut due = clocks.monotonic() + watch::PERIOD;
+    draw(list)?;
     loop {
-        terminal.draw(|frame| list.draw(frame))?;
-        if let Event::Key(key) = event::read()?
-            && list.on_key(key, clipboard) == Action::Quit
-        {
-            return Ok(());
+        let now = clocks.monotonic();
+        if now < due && events.poll(due - now)? {
+            if let Event::Key(key) = events.read()?
+                && list.on_key(key, clipboard) == Action::Quit
+            {
+                return Ok(());
+            }
+            draw(list)?;
+        }
+        let now = clocks.monotonic();
+        if now >= due {
+            due = now + watch::PERIOD;
+            let changes = watch.check(clipboard);
+            if list.apply(&changes, || records::load(records_dir), clocks.wall()) {
+                draw(list)?;
+            }
         }
     }
 }
@@ -507,7 +705,12 @@ mod tests {
     }
 
     fn open(fixture: &Fixture, clipboard: &dyn Clipboard) -> List {
-        List::new(records::load(&fixture.records).unwrap(), clock(), clipboard)
+        let bytes = clipboard.read();
+        List::new(
+            records::load(&fixture.records).unwrap(),
+            clock(),
+            bytes.as_deref(),
+        )
     }
 
     fn record_files(dir: &Path) -> usize {
@@ -697,7 +900,7 @@ mod tests {
     fn a7_no_records_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let loaded = records::load(&dir.path().join("records")).unwrap();
-        let mut list = List::new(loaded, clock(), &MemClipboard::new());
+        let mut list = List::new(loaded, clock(), None);
         let lines = screen(&mut list, 80, 6);
         assert!(lines[0].contains("No records yet"), "{lines:#?}");
         assert_eq!(
@@ -742,7 +945,7 @@ mod tests {
 
     #[test]
     fn times_today_and_otherwise() {
-        let list = List::new(Loaded::default(), clock(), &MemClipboard::new());
+        let list = List::new(Loaded::default(), clock(), None);
         assert_eq!(list.short_time(datetime!(2026-12-05 00:05 UTC)), "00:05");
         assert_eq!(
             list.short_time(datetime!(2026-12-04 23:55 UTC)),
@@ -754,10 +957,585 @@ mod tests {
                 now: NOW,
                 to_local: |instant| instant.to_offset(time::macros::offset!(+9)),
             },
-            &MemClipboard::new(),
+            None,
         );
         // 16:30 UTC is 01:30 on the 6th at +9, so 23:55 UTC on the 5th is "today" there.
         assert_eq!(shifted.short_time(datetime!(2026-12-05 23:55 UTC)), "08:55");
+    }
+
+    /// A9 and A10: the live list (§2.11), on `MemClipboard` and temporary records.
+    mod live {
+        use std::cell::{Cell as StdCell, RefCell};
+        use std::collections::VecDeque;
+        use std::rc::Rc;
+        use std::time::Duration;
+
+        use ratatui::crossterm::event::Event;
+
+        use super::*;
+        use crate::watch::Watch;
+
+        /// A list opened as `main` opens it: the check's first call gives the opening load
+        /// and mark.
+        struct Live {
+            fixture: Fixture,
+            clipboard: MemClipboard,
+            watch: Watch,
+            list: List,
+        }
+
+        impl Live {
+            fn open(fixture: Fixture, clipboard: MemClipboard) -> Self {
+                let mut watch = Watch::new(&fixture.records);
+                let first = watch.check(&clipboard);
+                assert!(first.records);
+                let loaded = records::load(&fixture.records).unwrap();
+                let list = List::new(loaded, clock(), first.clipboard.bytes());
+                Live {
+                    fixture,
+                    clipboard,
+                    watch,
+                    list,
+                }
+            }
+
+            /// One check at `now`; true when the list must be drawn.
+            fn tick_at(&mut self, now: OffsetDateTime) -> bool {
+                let changes = self.watch.check(&self.clipboard);
+                let dir = self.fixture.records.clone();
+                self.list.apply(&changes, || records::load(&dir), now)
+            }
+
+            fn tick(&mut self) -> bool {
+                self.tick_at(NOW)
+            }
+
+            fn marked(&self) -> Vec<&str> {
+                self.list
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.marked)
+                    .map(|entry| file_name(&entry.record.file))
+                    .collect()
+            }
+
+            fn write(&self, text: &str, file: &str, at: OffsetDateTime, pid: u32) {
+                let record = sample(text, "/w/new", &format!("/w/new/{file}"), at);
+                records::write(&self.fixture.records, &record, pid).unwrap();
+            }
+
+            fn selected_file(&self) -> &str {
+                file_name(&self.list.selected().unwrap().file)
+            }
+        }
+
+        #[test]
+        fn a9_another_programs_bytes_move_the_mark() {
+            let twin = sample(
+                "review the parser\n",
+                "/w/tools",
+                "/w/tools/twin.txt",
+                datetime!(2026-12-05 12:00 UTC),
+            );
+            let mut live = Live::open(fixture(&[twin]), MemClipboard::new());
+            assert!(live.marked().is_empty());
+            assert!(!live.tick(), "nothing changed");
+
+            live.clipboard.copied_by_other(b"review the parser\n");
+            assert!(live.tick());
+            assert_eq!(live.marked(), ["review-the-parser.txt", "twin.txt"]);
+
+            live.clipboard
+                .copied_by_other(b"something no record holds\n");
+            assert!(live.tick());
+            assert!(live.marked().is_empty());
+        }
+
+        #[test]
+        fn a9_nothing_changed_reads_and_loads_nothing() {
+            let mut live = Live::open(fixture(&[]), MemClipboard::holding(b"next step\n"));
+            let reads = live.clipboard.data_reads();
+            for _ in 0..5 {
+                let changes = live.watch.check(&live.clipboard);
+                let mut loads = 0;
+                let draw = live.list.apply(
+                    &changes,
+                    || {
+                        loads += 1;
+                        Ok(Loaded::default())
+                    },
+                    NOW,
+                );
+                assert!(!draw);
+                assert_eq!(loads, 0, "no record is loaded");
+            }
+            assert_eq!(live.clipboard.data_reads(), reads);
+        }
+
+        #[test]
+        fn a9_cleared_then_set_without_a_rise_the_mark_follows() {
+            let mut live = Live::open(fixture(&[]), MemClipboard::holding(b"next step\n"));
+            assert_eq!(live.marked(), ["next-step.txt"]);
+            live.clipboard.clear();
+            assert!(live.tick());
+            assert!(live.marked().is_empty());
+            live.clipboard.set_without_raise(b"an older one\n");
+            assert!(live.tick(), "the second read moves the mark");
+            assert_eq!(live.marked(), ["draft.txt"]);
+            let reads = live.clipboard.data_reads();
+            assert!(!live.tick());
+            assert_eq!(live.clipboard.data_reads(), reads, "then nothing is read");
+        }
+
+        #[test]
+        fn a9_cleared_and_left_without_text_the_mark_leaves() {
+            let mut live = Live::open(fixture(&[]), MemClipboard::holding(b"next step\n"));
+            assert_eq!(live.marked(), ["next-step.txt"]);
+            live.clipboard.clear();
+            assert!(live.tick());
+            assert!(live.marked().is_empty(), "the mark leaves every row");
+            let reads = live.clipboard.data_reads();
+            for _ in 0..5 {
+                assert!(!live.tick(), "the second read draws nothing");
+            }
+            assert_eq!(live.clipboard.data_reads(), reads + 1);
+        }
+
+        #[test]
+        fn a9_a_new_record_is_the_top_row_and_marked_without_a_read() {
+            let mut live = Live::open(fixture(&[]), MemClipboard::holding(b"fresh\n"));
+            assert!(live.marked().is_empty());
+            let reads = live.clipboard.data_reads();
+            live.write("fresh\n", "fresh.txt", datetime!(2026-12-05 16:10 UTC), 90);
+            assert!(live.tick());
+            assert_eq!(live.clipboard.data_reads(), reads, "no data read for it");
+            assert_eq!(file_name(&live.list.entries[0].record.file), "fresh.txt");
+            assert_eq!(live.marked(), ["fresh.txt"]);
+            let lines = screen(&mut live.list, 80, 8);
+            assert!(
+                lines[0].contains("fresh.txt") && lines[0].contains(MARK),
+                "{lines:#?}"
+            );
+        }
+
+        #[test]
+        fn a9_the_selection_and_the_preview_follow_their_record() {
+            let long: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+            let third = sample(
+                &long,
+                "/w/long",
+                "/w/long/long.txt",
+                datetime!(2026-12-05 15:30 UTC),
+            );
+            let mut live = Live::open(fixture(&[third]), MemClipboard::new());
+            let clipboard = MemClipboard::new();
+            live.list.on_key(key(KeyCode::Down), &clipboard);
+            live.list.on_key(key(KeyCode::Down), &clipboard);
+            assert_eq!(live.list.table.selected(), Some(2));
+            assert_eq!(live.selected_file(), "long.txt");
+
+            live.list.on_key(key(KeyCode::Char('p')), &clipboard);
+            screen(&mut live.list, 60, 12);
+            for _ in 0..3 {
+                live.list.on_key(key(KeyCode::Char('j')), &clipboard);
+            }
+            let before = screen(&mut live.list, 60, 12);
+            assert!(before[0].starts_with("session"), "{before:#?}");
+
+            live.write("one\n", "one.txt", datetime!(2026-12-05 16:10 UTC), 91);
+            live.write("two\n", "two.txt", datetime!(2026-12-05 16:11 UTC), 92);
+            assert!(live.tick());
+            assert_eq!(live.list.table.selected(), Some(4), "now the fifth row");
+            assert_eq!(live.selected_file(), "long.txt");
+            assert!(live.list.preview);
+            assert_eq!(live.list.scroll, 3);
+            assert_eq!(screen(&mut live.list, 60, 12), before);
+        }
+
+        #[test]
+        fn a9_a_removed_record_gives_its_place_to_the_next() {
+            let mut live = Live::open(fixture(&[]), MemClipboard::new());
+            let clipboard = MemClipboard::new();
+            live.list.on_key(key(KeyCode::Down), &clipboard);
+            assert_eq!(live.selected_file(), "review-the-parser.txt");
+            let name = live.list.entries[1].name.clone();
+            std::fs::remove_file(live.fixture.records.join(name)).unwrap();
+            assert!(live.tick());
+            assert_eq!(live.list.entries.len(), 2);
+            assert_eq!(live.list.table.selected(), Some(1));
+            assert_eq!(
+                live.selected_file(),
+                "draft.txt",
+                "the row now at its position"
+            );
+
+            // On the last row, with the preview open and scrolled: the last row, from
+            // its top.
+            live.list.on_key(key(KeyCode::Char('p')), &clipboard);
+            screen(&mut live.list, 60, 4);
+            live.list.on_key(key(KeyCode::Down), &clipboard);
+            assert!(live.list.scroll > 0);
+            let name = live.list.entries[1].name.clone();
+            std::fs::remove_file(live.fixture.records.join(name)).unwrap();
+            assert!(live.tick());
+            assert_eq!(live.list.table.selected(), Some(0));
+            assert_eq!(live.selected_file(), "next-step.txt");
+            assert!(live.list.preview);
+            assert_eq!(live.list.scroll, 0);
+
+            // No rows left: the preview closes.
+            let name = live.list.entries[0].name.clone();
+            std::fs::remove_file(live.fixture.records.join(name)).unwrap();
+            assert!(live.tick());
+            assert!(live.list.entries.is_empty() && !live.list.preview);
+            assert_eq!(live.list.table.selected(), None);
+            assert!(screen(&mut live.list, 80, 6)[0].contains("No records yet"));
+        }
+
+        #[test]
+        fn a9_only_a_temporary_file_draws_nothing() {
+            let mut live = Live::open(fixture(&[]), MemClipboard::new());
+            std::fs::write(live.fixture.records.join(".tmp-half.json"), b"{").unwrap();
+            assert!(!live.tick());
+            assert_eq!(live.list.entries.len(), 3);
+        }
+
+        #[test]
+        fn a9_a_directory_absent_at_opening_then_created() {
+            let dir = tempfile::tempdir().unwrap();
+            let fixture = Fixture {
+                records: dir.path().join("records"),
+                _dir: dir,
+            };
+            let mut live = Live::open(fixture, MemClipboard::new());
+            assert!(live.list.entries.is_empty());
+            assert!(!live.tick());
+            live.write("first\n", "first.txt", datetime!(2026-12-05 16:10 UTC), 93);
+            assert!(live.tick());
+            assert_eq!(live.list.entries.len(), 1);
+            assert_eq!(live.list.table.selected(), Some(0));
+            assert!(screen(&mut live.list, 80, 6)[0].starts_with(" > "));
+        }
+
+        #[test]
+        fn a9_a_failed_reload_keeps_the_rows_until_one_succeeds() {
+            let mut live = Live::open(fixture(&[]), MemClipboard::new());
+            let records = live.fixture.records.clone();
+            let aside = records.with_file_name("records-aside");
+            std::fs::rename(&records, &aside).unwrap();
+            std::fs::write(&records, b"not a directory").unwrap();
+            assert!(live.tick());
+            assert_eq!(live.list.entries.len(), 3, "the rows stay");
+            let lines = screen(&mut live.list, 120, 8);
+            assert!(
+                row_with(&lines, "could not be reloaded").starts_with(" the records"),
+                "{lines:#?}"
+            );
+
+            std::fs::remove_file(&records).unwrap();
+            std::fs::rename(&aside, &records).unwrap();
+            live.write("back\n", "back.txt", datetime!(2026-12-05 16:10 UTC), 94);
+            assert!(live.tick());
+            assert_eq!(live.list.entries.len(), 4);
+            assert_eq!(file_name(&live.list.entries[0].record.file), "back.txt");
+            let lines = screen(&mut live.list, 120, 8);
+            assert!(
+                !lines
+                    .iter()
+                    .any(|line| line.contains("could not be reloaded")),
+                "{lines:#?}"
+            );
+        }
+
+        #[test]
+        fn a9_past_midnight_yesterdays_rows_show_their_date() {
+            let mut live = Live::open(fixture(&[]), MemClipboard::new());
+            assert!(row_with(&screen(&mut live.list, 80, 8), "next-step.txt").contains("16:01"));
+            assert!(!live.tick_at(datetime!(2026-12-05 23:59 UTC)), "same day");
+            assert!(
+                live.tick_at(datetime!(2026-12-06 00:01 UTC)),
+                "past midnight"
+            );
+            let lines = screen(&mut live.list, 80, 8);
+            assert!(
+                row_with(&lines, "next-step.txt").contains("2026-12-05"),
+                "{lines:#?}"
+            );
+        }
+
+        /// What the script does at a given scripted time.
+        enum Step<'a> {
+            Event(Event),
+            Do(Box<dyn Fn() + 'a>),
+        }
+
+        /// A scripted event source and pair of clocks sharing one scripted time. `poll`
+        /// advances the time to the next event, or by its timeout, running any action due
+        /// on the way.
+        struct Script<'a> {
+            start: Instant,
+            elapsed: StdCell<Duration>,
+            wall_shift: Rc<StdCell<time::Duration>>,
+            steps: RefCell<VecDeque<(Duration, Step<'a>)>>,
+        }
+
+        impl<'a> Script<'a> {
+            fn new(
+                mut steps: Vec<(Duration, Step<'a>)>,
+                wall_shift: Rc<StdCell<time::Duration>>,
+            ) -> Self {
+                steps.sort_by_key(|(at, _)| *at);
+                Script {
+                    start: Instant::now(),
+                    elapsed: StdCell::new(Duration::ZERO),
+                    wall_shift,
+                    steps: RefCell::new(steps.into()),
+                }
+            }
+        }
+
+        impl Events for Script<'_> {
+            fn poll(&self, timeout: Duration) -> io::Result<bool> {
+                let deadline = self.elapsed.get() + timeout;
+                assert!(deadline < Duration::from_secs(600), "the script ran away");
+                loop {
+                    let next = self
+                        .steps
+                        .borrow()
+                        .front()
+                        .map(|(at, step)| (*at, matches!(step, Step::Event(_))));
+                    match next {
+                        Some((at, is_event)) if at <= deadline => {
+                            self.elapsed.set(self.elapsed.get().max(at));
+                            if is_event {
+                                return Ok(true);
+                            }
+                            let step = self.steps.borrow_mut().pop_front();
+                            if let Some((_, Step::Do(action))) = step {
+                                action();
+                            }
+                        }
+                        _ => {
+                            self.elapsed.set(deadline);
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+
+            fn read(&self) -> io::Result<Event> {
+                match self.steps.borrow_mut().pop_front() {
+                    Some((_, Step::Event(event))) => Ok(event),
+                    _ => panic!("read with no event ready"),
+                }
+            }
+        }
+
+        impl Clocks for Script<'_> {
+            fn monotonic(&self) -> Instant {
+                self.start + self.elapsed.get()
+            }
+
+            fn wall(&self) -> OffsetDateTime {
+                NOW + self.elapsed.get() + self.wall_shift.get()
+            }
+        }
+
+        #[test]
+        fn a10_the_loop_draws_after_events_and_changes_only() {
+            let f = fixture(&[]);
+            let clipboard = MemClipboard::new();
+            let mut watch = Watch::new(&f.records);
+            let first = watch.check(&clipboard);
+            let mut list = List::new(
+                records::load(&f.records).unwrap(),
+                clock(),
+                first.clipboard.bytes(),
+            );
+            let draws = list.draws.clone();
+            let seen: RefCell<Vec<(&str, usize, usize)>> = RefCell::default();
+            let ms = Duration::from_millis;
+            let note = |label: &'static str| {
+                let draws = draws.clone();
+                let clipboard = &clipboard;
+                let seen = &seen;
+                Step::Do(Box::new(move || {
+                    seen.borrow_mut()
+                        .push((label, draws.get(), clipboard.count_reads()));
+                }))
+            };
+            let x = || Step::Event(Event::Key(key(KeyCode::Char('x'))));
+            let wall_shift: Rc<StdCell<time::Duration>> = Rc::default();
+            let shift = wall_shift.clone();
+            let records_dir = f.records.clone();
+
+            let mut steps = vec![
+                (ms(100), note("opened")),
+                (ms(10_200), note("idle")),
+                (
+                    ms(10_250),
+                    Step::Do(Box::new(|| clipboard.copied_by_other(b"an older one\n"))),
+                ),
+                (ms(10_750), note("count")),
+                (
+                    ms(11_000),
+                    Step::Do(Box::new(move || {
+                        let record = sample(
+                            "new\n",
+                            "/w/new",
+                            "/w/new/new.txt",
+                            datetime!(2026-12-05 16:20 UTC),
+                        );
+                        records::write(&records_dir, &record, 77).unwrap();
+                    })),
+                ),
+                (ms(11_750), note("record")),
+                (ms(12_000), x()),
+                (ms(12_100), note("key")),
+                (ms(12_200), Step::Event(Event::Resize(80, 8))),
+                (ms(12_300), note("resize")),
+                (ms(12_900), note("keys from")),
+                (ms(15_050), note("keys to")),
+                (
+                    ms(16_250),
+                    Step::Do(Box::new(move || shift.set(-time::Duration::HOUR))),
+                ),
+                (ms(16_300), note("stepped back")),
+                (ms(16_600), note("after step")),
+                (ms(17_000), Step::Event(Event::Key(key(KeyCode::Char('q'))))),
+            ];
+            for i in 0..=20 {
+                steps.push((ms(13_000 + i * 100), x()));
+            }
+            let script = Script::new(steps, wall_shift);
+
+            let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+            run(
+                &mut terminal,
+                &mut list,
+                &clipboard,
+                &mut watch,
+                &f.records,
+                &script,
+                &script,
+            )
+            .unwrap();
+            drop(script);
+
+            let seen = seen.into_inner();
+            let at = |label: &str| {
+                *seen
+                    .iter()
+                    .find(|(l, _, _)| *l == label)
+                    .unwrap_or_else(|| panic!("{label}: {seen:?}"))
+            };
+            let (_, opened, reads_at_open) = at("opened");
+            assert_eq!(opened, 1, "one draw at opening");
+            assert_eq!(reads_at_open, 1, "the opening check only");
+            let (_, idle, reads) = at("idle");
+            assert_eq!(idle, 1, "twenty idle periods add no draw");
+            assert_eq!(reads - reads_at_open, 20, "twenty checks ran");
+            assert_eq!(at("count").1, 2, "a raised count adds one");
+            assert_eq!(at("record").1, 3, "a new record adds one");
+            assert_eq!(at("key").1, 4, "a key adds one");
+            assert_eq!(at("resize").1, 5, "a resize adds one");
+            let (_, from_draws, from_reads) = at("keys from");
+            let (_, to_draws, to_reads) = at("keys to");
+            assert_eq!(to_draws - from_draws, 21, "each key draws");
+            assert_eq!(to_reads - from_reads, 5, "keys do not postpone the check");
+            let (_, _, before_step) = at("stepped back");
+            let (_, _, after_step) = at("after step");
+            assert_eq!(
+                after_step - before_step,
+                1,
+                "a wall clock stepped back does not delay it"
+            );
+            assert!(list.entries[0].record.file.ends_with("new.txt"));
+        }
+    }
+
+    /// PR8's measurement. Run it with `cargo test --release --bins -- --ignored`.
+    #[test]
+    #[ignore = "PR8 measurement: cargo test --release --bins -- --ignored --nocapture"]
+    fn pr8_a_thousand_records_of_16_kb_per_copy() {
+        use crate::watch::Watch;
+
+        let dir = tempfile::tempdir().unwrap();
+        let records_dir = dir.path().join("records");
+        let base = datetime!(2026-12-01 09:00 UTC);
+        let text = |i: usize| {
+            let mut text = format!("draft {i:04}: ");
+            while text.len() < 16_383 {
+                text.push_str("lorem ipsum dolor sit amet ");
+            }
+            text.truncate(16_383);
+            text.push('\n');
+            text
+        };
+        for i in 0..1000 {
+            let record = sample(
+                &text(i),
+                &format!("/w/project-{}", i % 7),
+                &format!("/w/project-{}/draft-{i:04}.txt", i % 7),
+                base + Duration::seconds(i as i64 * 37),
+            );
+            records::write(&records_dir, &record, i as u32).unwrap();
+        }
+        assert_eq!(text(0).len(), 16_384);
+
+        let clipboard = MemClipboard::holding(text(500).as_bytes());
+        let mut watch = Watch::new(&records_dir);
+        let first = watch.check(&clipboard);
+        let mut list = List::new(
+            records::load(&records_dir).unwrap(),
+            clock(),
+            first.clipboard.bytes(),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|frame| list.draw(frame)).unwrap();
+
+        let ms = |d: std::time::Duration| format!("{:.2}", d.as_secs_f64() * 1000.0);
+        let mut reloads = Vec::new();
+        let mut marks = Vec::new();
+        for run in 0..5 {
+            let i = 1000 + run;
+            let record = sample(
+                &text(i),
+                "/w/project-new",
+                &format!("/w/project-new/draft-{i:04}.txt"),
+                base + Duration::days(30) + Duration::seconds(run as i64),
+            );
+            records::write(&records_dir, &record, i as u32).unwrap();
+            let start = Instant::now();
+            let changes = watch.check(&clipboard);
+            assert!(changes.records);
+            assert!(list.apply(&changes, || records::load(&records_dir), NOW));
+            terminal.draw(|frame| list.draw(frame)).unwrap();
+            reloads.push(start.elapsed());
+            assert_eq!(list.entries.len(), i + 1);
+
+            clipboard.copied_by_other(text(run * 100).as_bytes());
+            let start = Instant::now();
+            let changes = watch.check(&clipboard);
+            assert!(!changes.records);
+            assert!(list.apply(&changes, || unreachable!(), NOW));
+            terminal.draw(|frame| list.draw(frame)).unwrap();
+            marks.push(start.elapsed());
+            assert_eq!(list.entries.iter().filter(|entry| entry.marked).count(), 1);
+        }
+        let all = |runs: &[std::time::Duration]| {
+            runs.iter()
+                .map(|run| ms(*run))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        eprintln!(
+            "PR8: 1,000 records of 16,384 bytes. Reload after one new record, with the mark \
+             and one draw: [{}] ms, predicted under 150 ms. Clipboard change alone, the \
+             mark and one draw: [{}] ms, predicted under 5 ms",
+            all(&reloads),
+            all(&marks)
+        );
     }
 
     /// A8: the observable end to end, on a named test pasteboard and temporary records.
@@ -827,7 +1605,7 @@ mod tests {
             );
 
             let loaded = records::load(&records_dir).unwrap();
-            let mut list = List::new(loaded, clock(), &clipboard);
+            let mut list = List::new(loaded, clock(), clipboard.read().as_deref());
             list.on_key(key(KeyCode::Down), &clipboard);
             assert_eq!(list.selected().unwrap().file, a.to_string_lossy());
             list.on_key(key(KeyCode::Enter), &clipboard);
@@ -872,7 +1650,7 @@ mod tests {
         for _ in 0..5 {
             let start = Instant::now();
             let loaded = records::load(&records_dir).unwrap();
-            let mut list = List::new(loaded, clock(), &clipboard);
+            let mut list = List::new(loaded, clock(), clipboard.read().as_deref());
             let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
             terminal.draw(|frame| list.draw(frame)).unwrap();
             runs.push(start.elapsed());

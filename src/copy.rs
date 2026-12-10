@@ -147,7 +147,7 @@ mod tests {
         let loaded = records::load(records).unwrap();
         assert_eq!(loaded.skipped, 0);
         assert_eq!(loaded.records.len(), 1);
-        loaded.records.into_iter().next().unwrap()
+        loaded.records.into_iter().next().unwrap().record
     }
 
     #[test]

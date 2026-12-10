@@ -6,7 +6,7 @@
 
 use std::cell::OnceCell;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{NSPasteboard, NSPasteboardNameGeneral, NSPasteboardTypeString};
 use objc2_foundation::{NSData, NSString};
 
@@ -20,6 +20,9 @@ pub trait Clipboard {
     fn write(&self, bytes: &[u8]) -> bool;
     /// The clipboard's plain-text data, if it has any.
     fn read(&self) -> Option<Vec<u8>>;
+    /// A number the clipboard raises each time any program replaces its contents
+    /// (qp-001 §2.11). Reading it reads no content.
+    fn change_count(&self) -> isize;
 }
 
 /// An `NSPasteboard`: the general one, or one opened by name for tests. It is opened on
@@ -51,18 +54,31 @@ impl MacPasteboard {
     }
 }
 
+/// Every call into the pasteboard, the lazy open included, runs inside its own autorelease
+/// pool. `dataForType:` hands back an object that is released only when a pool drains, and
+/// a command-line process has none unless it makes one, so without this a list or a
+/// stream would keep every text it read until it quits (qp-001 §2.11). The bytes are
+/// copied out before the pool drains.
 impl Clipboard for MacPasteboard {
     fn write(&self, bytes: &[u8]) -> bool {
-        let pasteboard = self.pasteboard();
-        pasteboard.clearContents();
-        let data = NSData::with_bytes(bytes);
-        pasteboard.setData_forType(Some(&data), unsafe { NSPasteboardTypeString })
+        autoreleasepool(|_| {
+            let pasteboard = self.pasteboard();
+            pasteboard.clearContents();
+            let data = NSData::with_bytes(bytes);
+            pasteboard.setData_forType(Some(&data), unsafe { NSPasteboardTypeString })
+        })
     }
 
     fn read(&self) -> Option<Vec<u8>> {
-        self.pasteboard()
-            .dataForType(unsafe { NSPasteboardTypeString })
-            .map(|data| data.to_vec())
+        autoreleasepool(|_| {
+            self.pasteboard()
+                .dataForType(unsafe { NSPasteboardTypeString })
+                .map(|data| data.to_vec())
+        })
+    }
+
+    fn change_count(&self) -> isize {
+        autoreleasepool(|_| self.pasteboard().changeCount())
     }
 }
 
@@ -97,17 +113,23 @@ fn named(name: &str) -> Retained<NSPasteboard> {
 
 #[cfg(test)]
 pub mod memory {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     use super::Clipboard;
 
     /// An in-memory clipboard for unit tests. It can be told to fail its write, or to read
-    /// back other bytes than were written.
+    /// back other bytes than were written. Like a pasteboard, it raises its change count on
+    /// each write and each clear; it can be given bytes as another program's copy would
+    /// give them, or cleared without data as a copy is between its two calls. It counts its
+    /// data reads and its change-count reads.
     #[derive(Default)]
     pub struct MemClipboard {
         content: RefCell<Option<Vec<u8>>>,
         fail_write: bool,
         read_other: Option<Vec<u8>>,
+        count: Cell<isize>,
+        data_reads: Cell<usize>,
+        count_reads: Cell<usize>,
     }
 
     impl MemClipboard {
@@ -134,10 +156,38 @@ pub mod memory {
                 ..Self::default()
             }
         }
+
+        /// Another program's copy: the count rises and the bytes are there.
+        pub fn copied_by_other(&self, bytes: &[u8]) {
+            self.clear();
+            self.set_without_raise(bytes);
+        }
+
+        /// The first half of a copy: the contents cleared, the count raised, no data yet.
+        pub fn clear(&self) {
+            self.count.set(self.count.get() + 1);
+            *self.content.borrow_mut() = None;
+        }
+
+        /// The second half of a copy: the data set, the count left where it is.
+        pub fn set_without_raise(&self, bytes: &[u8]) {
+            *self.content.borrow_mut() = Some(bytes.to_vec());
+        }
+
+        /// How many times `read` was called.
+        pub fn data_reads(&self) -> usize {
+            self.data_reads.get()
+        }
+
+        /// How many times `change_count` was called.
+        pub fn count_reads(&self) -> usize {
+            self.count_reads.get()
+        }
     }
 
     impl Clipboard for MemClipboard {
         fn write(&self, bytes: &[u8]) -> bool {
+            self.count.set(self.count.get() + 1);
             if self.fail_write {
                 *self.content.borrow_mut() = None;
                 return false;
@@ -147,9 +197,15 @@ pub mod memory {
         }
 
         fn read(&self) -> Option<Vec<u8>> {
+            self.data_reads.set(self.data_reads.get() + 1);
             self.read_other
                 .clone()
                 .or_else(|| self.content.borrow().clone())
+        }
+
+        fn change_count(&self) -> isize {
+            self.count_reads.set(self.count_reads.get() + 1);
+            self.count.get()
         }
     }
 }

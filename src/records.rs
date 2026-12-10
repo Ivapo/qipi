@@ -43,10 +43,19 @@ pub struct Record {
     pub text: String,
 }
 
-/// What `load` found: the records newest first, and how many files could not be read.
+/// A loaded record and the name of its file, `.json` included. The name is the record's
+/// identity: unique by how it is made, and it never changes (qp-001 §2.11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+    pub record: Record,
+}
+
+/// What `load` found: the records newest first, each with its file name, and how many
+/// files could not be read.
 #[derive(Debug, Default)]
 pub struct Loaded {
-    pub records: Vec<Record>,
+    pub records: Vec<Named>,
     pub skipped: usize,
 }
 
@@ -154,7 +163,10 @@ pub fn load(dir: &Path) -> io::Result<Loaded> {
             .then_with(|| b_name.cmp(a_name))
     });
     Ok(Loaded {
-        records: found.into_iter().map(|(_, record)| record).collect(),
+        records: found
+            .into_iter()
+            .map(|(name, record)| Named { name, record })
+            .collect(),
         skipped,
     })
 }
@@ -261,7 +273,9 @@ mod tests {
         fs::write(records.join("notes.txt"), b"not a record").unwrap();
 
         let loaded = load(&records).unwrap();
-        assert_eq!(loaded.records, vec![newer, older]);
+        let records: Vec<&Record> = loaded.records.iter().map(|named| &named.record).collect();
+        assert_eq!(records, vec![&newer, &older]);
+        assert_eq!(loaded.records[0].name, "20261205T154012.123456Z-11.json");
         assert_eq!(loaded.skipped, 1);
     }
 
